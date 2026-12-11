@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import type { CharacterAppearance, HeadgearStyle, HeldPropId } from '../story/studioTypes';
+import type { StickmanStyleConfig } from '../story/directorStore';
+import { Any2DCanvas, create2dCanvas, createCanvasTexture, get2dContext } from './canvasFactory';
 import { Stickman3DRig } from './stickman3DRig';
+import {
+  type LowPolyCharacterId,
+  LowPolyCharacterRig,
+  type LowPolyExpressionId,
+  type LowPolyPoseId,
+} from './lowPolyCharacterRig';
 
 export type ScientistExpression =
   | 'focused'
@@ -32,7 +40,65 @@ export type ScientistPose =
   | 'sneak_photo'
   | 'look_around'
   | 'flee_run'
-  | 'walk';
+  | 'walk'
+  | 'shoulder_roll'
+  | 'leg_stretch'
+  | 'log_roll'
+  | 'pack_mat'
+  | 'head_shake'
+  | 'lat_pulldown'
+  | 'elliptical_stride'
+  | 'pec_fly'
+  | 'phone_zombie_walk'
+  | 'collar_shock'
+  | 'lightning_strike'
+  | 'smug_stroll'
+  | 'reveal_laugh'
+  | 'sit_sofa'
+  | 'look_sky'
+  | 'chat_talk'
+  | 'chat_listen'
+  | 'face_stare'
+  | 'overhead_press'
+  | 'squat_heavy'
+  | 'spot_barbell'
+  | 'pushup'
+  | 'chug_soda'
+  | 'panic_head'
+  | 'stomach_ache'
+  | 'sit_bench_pant'
+  | 'write_clipboard'
+  | 'blown_back'
+  | 'arms_crossed'
+  | 'thumbs_up'
+  | 'wave_casual'
+  | 'lazy_lounge'
+  | 'shield_eyes'
+  | 'flex_bicep'
+  | 'pat_shoulder'
+  | 'vomit_bucket'
+  | 'chug_soda_wild'
+  | 'wand_cast'
+  | 'grimoire_channel'
+  | 'magic_beam_clash'
+  | 'arcane_levitate'
+  | 'nervous_guard'
+  | 'deep_inhale'
+  | 'think_walk'
+  | 'crouch_tie'
+  | 'pour_water'
+  | 'exhale_relief'
+  | 'test_bicep_ouch'
+  | 'boxer_shadow'
+  | 'boxer_clash_gloves'
+  | 'boxer_charge_hook'
+  | 'boxer_whiff_slip'
+  | 'boxer_ko_faceplant'
+  | 'referee_halt'
+  | 'dental_chair_recline'
+  | 'dental_chair_upright'
+  | 'dental_stool_sit'
+  | 'dental_stool_slump';
 
 export interface ScientistDrawState {
   expression: ScientistExpression;
@@ -49,6 +115,11 @@ export interface ScientistDrawState {
   relYaw?: number;
   eyeLookX?: number;
   appearance?: CharacterAppearance;
+  wetShirt?: boolean;
+  skinTint?: string;
+  bicepPump?: number;
+  magicElement?: 'fire' | 'water' | 'wind' | 'earth' | 'lightning';
+  magicCastBoost?: number;
 }
 
 const INK = '#241726';
@@ -307,6 +378,20 @@ function drawHeadgearShape(
     ctx.fillStyle = 'rgba(56, 189, 248, 0.45)';
     ctx.beginPath();
     ctx.roundRect(-rx * 0.94 + sideSign * turn * 22, -ry * 0.34, rx * 1.88, ry * 0.52, 26);
+    ctx.fill();
+    ctx.stroke();
+  } else if (headgear === 'heart_headband') {
+    ctx.fillStyle = hatColor;
+    ctx.fillRect(-rx * 0.92, -ry * 0.62, rx * 1.84, ry * 0.22);
+    ctx.strokeRect(-rx * 0.92, -ry * 0.62, rx * 1.84, ry * 0.22);
+    const hx = sideSign * turn * rx * 0.55;
+    const hy = -ry * 0.52;
+    const hs = rx * 0.22;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy + hs * 0.85);
+    ctx.bezierCurveTo(hx + hs * 0.7, hy + hs * 0.25, hx + hs, hy - hs * 0.35, hx, hy - hs * 0.2);
+    ctx.bezierCurveTo(hx - hs, hy - hs * 0.35, hx - hs * 0.7, hy + hs * 0.25, hx, hy + hs * 0.85);
+    ctx.closePath();
     ctx.fill();
     ctx.stroke();
   }
@@ -1016,6 +1101,21 @@ function drawProp(
       ctx.fill();
       ctx.stroke();
     }
+  } else if (prop === 'rolled_mat') {
+    ctx.rotate(-0.32 * (sideSign >= 0 ? 1 : -1));
+    ctx.fillStyle = '#0d9488';
+    ctx.beginPath();
+    ctx.roundRect(-20, -108, 40, 128, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#5eead4';
+    ctx.beginPath();
+    ctx.ellipse(0, -104, 14, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(-20, -76, 40, 10);
+    ctx.fillRect(-20, -24, 40, 10);
   }
 
   ctx.restore();
@@ -1586,11 +1686,80 @@ function drawYogaBendPose(
   }
 }
 
+function drawLogRollPose(
+  ctx: CanvasRenderingContext2D,
+  state: ScientistDrawState,
+  cx: number,
+  soleY: number,
+) {
+  const appearance = state.appearance ?? DEFAULT_APPEARANCE;
+  const roll = state.walkPhase;
+  const rollCos = Math.cos(roll);
+  const bodyY = soleY - 96;
+  const headX = cx - 185;
+  const hipX = cx + 65;
+  const footX = cx + 220;
+
+  ctx.save();
+  // Stiff straight legs lying flat
+  drawInkStroke(ctx, 18);
+  ctx.beginPath();
+  ctx.moveTo(hipX, bodyY - 12);
+  ctx.lineTo(footX, bodyY - 10 + Math.sin(roll) * 8);
+  ctx.moveTo(hipX, bodyY + 12);
+  ctx.lineTo(footX, bodyY + 10 - Math.sin(roll) * 8);
+  ctx.stroke();
+
+  // Horizontal stiff torso log
+  ctx.fillStyle = appearance.coatColor || '#0d9488';
+  drawInkStroke(ctx, 12);
+  ctx.beginPath();
+  ctx.roundRect(headX + 55, bodyY - 42, hipX - headX - 45, 84, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  // Rolling stripe / shorts band around hips
+  ctx.fillStyle = appearance.vestColor || '#0f172a';
+  ctx.beginPath();
+  ctx.roundRect(hipX - 24, bodyY - 40, 48, 80, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  // Arms pinned straight along torso spinning with roll angle
+  const armOffsetY = Math.sin(roll) * 28;
+  drawInkStroke(ctx, 15);
+  ctx.beginPath();
+  ctx.moveTo(headX + 75, bodyY + armOffsetY);
+  ctx.lineTo(hipX - 10, bodyY + armOffsetY * 0.85);
+  ctx.stroke();
+
+  // Head rolling horizontally
+  ctx.fillStyle = '#ffffff';
+  drawInkStroke(ctx, 13);
+  ctx.beginPath();
+  ctx.arc(headX, bodyY, 72, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Rotating facial band when facing toward viewer
+  if (rollCos > -0.25) {
+    ctx.save();
+    ctx.translate(headX, bodyY + Math.sin(roll) * 24);
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(-8, -14, 7, 0, Math.PI * 2);
+    ctx.arc(14, -14, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
 export function drawScientistToCanvas(
-  canvas: HTMLCanvasElement,
+  canvas: Any2DCanvas,
   state: ScientistDrawState,
 ) {
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
   if (!ctx) return;
 
   const W = canvas.width;
@@ -1623,6 +1792,11 @@ export function drawScientistToCanvas(
 
   if (state.pose === 'yoga_bend') {
     drawYogaBendPose(ctx, state, cx, soleY, relYaw);
+    ctx.restore();
+    return;
+  }
+  if (state.pose === 'log_roll') {
+    drawLogRollPose(ctx, state, cx, soleY);
     ctx.restore();
     return;
   }
@@ -2200,6 +2374,49 @@ export function drawScientistToCanvas(
     rHand = { x: shoulderX + 84 * torsoWidthScale, y: shoulderY + 18 - liftY };
     lElbow = { x: shoulderX - 118 * torsoWidthScale, y: shoulderY + 62 - liftY * 0.4 };
     rElbow = { x: shoulderX + 118 * torsoWidthScale, y: shoulderY + 62 - liftY * 0.4 };
+  } else if (state.pose === 'shoulder_roll') {
+    const cxO = Math.sin(state.walkPhase) * 32;
+    const cyO = Math.cos(state.walkPhase) * 32;
+    lHand = { x: shoulderX - 112 + cxO, y: shoulderY + 10 + cyO };
+    rHand = { x: shoulderX + 112 - cxO, y: shoulderY + 10 - cyO };
+    lElbow = { x: shoulderX - 122 + cxO * 0.6, y: shoulderY + 56 + cyO * 0.6 };
+    rElbow = { x: shoulderX + 122 - cxO * 0.6, y: shoulderY + 56 - cyO * 0.6 };
+  } else if (state.pose === 'leg_stretch') {
+    const reach = Math.sin(state.walkPhase * 0.7) * 26;
+    lHand = { x: shoulderX - 86 + reach, y: hipY + 72 };
+    rHand = { x: shoulderX + 86 + reach, y: hipY + 72 };
+    lElbow = { x: shoulderX - 92, y: shoulderY + 112 };
+    rElbow = { x: shoulderX + 92, y: shoulderY + 112 };
+  } else if (state.pose === 'pack_mat') {
+    const tuck = Math.sin(state.walkPhase * 2) * 18;
+    lHand = { x: shoulderX - 52 + tuck, y: hipY + 118 };
+    rHand = { x: shoulderX + 52 - tuck, y: hipY + 118 };
+    lElbow = { x: shoulderX - 66, y: shoulderY + 130 };
+    rElbow = { x: shoulderX + 66, y: shoulderY + 130 };
+  } else if (state.pose === 'head_shake') {
+    const wobble = Math.sin(state.walkPhase * 2.5) * 14;
+    lHand = { x: shoulderX - 118, y: shoulderY + 34 + wobble };
+    rHand = { x: shoulderX + 118, y: shoulderY + 34 - wobble };
+    lElbow = { x: shoulderX - 116, y: shoulderY + 94 };
+    rElbow = { x: shoulderX + 116, y: shoulderY + 94 };
+  } else if (state.pose === 'lat_pulldown') {
+    const pull = (Math.sin(state.walkPhase) * 0.5 + 0.5) * 85;
+    lHand = { x: shoulderX - 108, y: headY - 82 + pull };
+    rHand = { x: shoulderX + 108, y: headY - 82 + pull };
+    lElbow = { x: shoulderX - 118, y: shoulderY - 10 + pull * 0.45 };
+    rElbow = { x: shoulderX + 118, y: shoulderY - 10 + pull * 0.45 };
+  } else if (state.pose === 'elliptical_stride') {
+    const swing = Math.sin(state.walkPhase) * 32;
+    lHand = { x: shoulderX - 96, y: shoulderY + 12 + swing };
+    rHand = { x: shoulderX + 96, y: shoulderY + 12 - swing };
+    lElbow = { x: shoulderX - 104, y: shoulderY + 72 };
+    rElbow = { x: shoulderX + 104, y: shoulderY + 72 };
+  } else if (state.pose === 'pec_fly') {
+    const squeeze = (Math.sin(state.walkPhase) * 0.5 + 0.5) * 62;
+    lHand = { x: shoulderX - 112 + squeeze, y: shoulderY + 18 };
+    rHand = { x: shoulderX + 112 - squeeze, y: shoulderY + 18 };
+    lElbow = { x: shoulderX - 124 + squeeze * 0.45, y: shoulderY + 46 };
+    rElbow = { x: shoulderX + 124 - squeeze * 0.45, y: shoulderY + 46 };
   }
 
   drawInkStroke(ctx, 16);
@@ -2250,11 +2467,11 @@ export function drawScientistToCanvas(
 }
 
 export function drawMicrobeCard(
-  canvas: HTMLCanvasElement,
+  canvas: Any2DCanvas,
   kind: 'bacteria' | 'mold' | 'question' | 'eureka',
   mood: 'smug' | 'panicked' | 'chill' | 'glow',
 ) {
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
   if (!ctx) return;
   const W = canvas.width;
   const H = canvas.height;
@@ -2362,11 +2579,14 @@ export class ScientistCardRig {
   public readonly mesh: THREE.Mesh;
   public readonly shadowMesh: THREE.Mesh;
   public readonly v2Rig: Stickman3DRig;
-  private readonly canvas: HTMLCanvasElement;
+  private readonly canvas: Any2DCanvas;
   private readonly texture: THREE.CanvasTexture;
   private appearance?: CharacterAppearance;
   private rigVersion: 'v1' | 'v2';
   private lastKey = '';
+  private lowPolyRig: LowPolyCharacterRig | null = null;
+  private lowPolyModelId: 'none' | LowPolyCharacterId = 'none';
+  private lastLowPolyState: ScientistDrawState | null = null;
 
   constructor(appearance?: CharacterAppearance, rigVersion: 'v1' | 'v2' = 'v2') {
     this.appearance = appearance;
@@ -2375,13 +2595,12 @@ export class ScientistCardRig {
 
     this.v2Rig = new Stickman3DRig(appearance);
     this.v2Rig.root.visible = rigVersion === 'v2';
+    this.group.userData.v2RigRef = this.v2Rig;
     this.group.add(this.v2Rig.root);
 
-    this.canvas = document.createElement('canvas');
-    this.canvas.width = 440;
-    this.canvas.height = 667;
+    this.canvas = create2dCanvas(440, 667);
 
-    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture = createCanvasTexture(this.canvas);
     this.texture.colorSpace = THREE.SRGBColorSpace;
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.magFilter = THREE.LinearFilter;
@@ -2405,10 +2624,8 @@ export class ScientistCardRig {
     this.group.add(this.mesh);
 
     // Contact shadow blob on ground
-    const shadowCanvas = document.createElement('canvas');
-    shadowCanvas.width = 128;
-    shadowCanvas.height = 128;
-    const sctx = shadowCanvas.getContext('2d')!;
+    const shadowCanvas = create2dCanvas(128, 128);
+    const sctx = get2dContext(shadowCanvas) as CanvasRenderingContext2D;
     const grad = sctx.createRadialGradient(64, 64, 6, 64, 64, 60);
     grad.addColorStop(0, 'rgba(18, 12, 28, 0.58)');
     grad.addColorStop(0.6, 'rgba(18, 12, 28, 0.22)');
@@ -2441,6 +2658,29 @@ export class ScientistCardRig {
     return this.rigVersion;
   }
 
+  public setLowPolyModel(modelId: 'none' | LowPolyCharacterId) {
+    if (this.lowPolyModelId === modelId) return;
+    this.lowPolyModelId = modelId;
+    if (this.lowPolyRig) {
+      this.group.remove(this.lowPolyRig.root);
+      this.lowPolyRig.dispose();
+      this.lowPolyRig = null;
+    }
+    if (modelId !== 'none') {
+      this.lowPolyRig = new LowPolyCharacterRig(modelId, true);
+      this.group.add(this.lowPolyRig.root);
+      this.v2Rig.root.visible = false;
+      this.mesh.visible = false;
+    } else {
+      this.mesh.visible = this.rigVersion === 'v1';
+      this.v2Rig.root.visible = this.rigVersion === 'v2';
+    }
+  }
+
+  public getLowPolyModel(): 'none' | LowPolyCharacterId {
+    return this.lowPolyModelId;
+  }
+
   public setAppearance(appearance?: CharacterAppearance, rigVersion?: 'v1' | 'v2') {
     this.appearance = appearance;
     this.v2Rig.setAppearance(appearance);
@@ -2448,6 +2688,53 @@ export class ScientistCardRig {
       this.setRigVersion(rigVersion);
     }
     this.lastKey = '';
+  }
+
+  public applyDirectorJointOverrides(
+    charOv: import('../story/directorStore').CharacterAnimOverride,
+    timeSec: number,
+    style?: StickmanStyleConfig,
+    bodyOverride?: import('../story/characterPresetCatalog').BodyTypePreset,
+  ) {
+    if (this.rigVersion === 'v2') {
+      this.v2Rig.applyDirectorJointOverrides(charOv, timeSec, style, bodyOverride);
+    }
+  }
+
+  public applyAnimeMotionPipeline(
+    opts: Parameters<Stickman3DRig['applyAnimeMotionPipeline']>[0],
+  ): void {
+    if (this.rigVersion === 'v2') {
+      this.v2Rig.applyAnimeMotionPipeline(opts);
+    }
+  }
+
+  public getMotionDebugSnapshot(
+    actorId?: string,
+  ): import('./animeAnimationEngine').RigMotionDebugSnapshot {
+    return this.v2Rig.getMotionDebugSnapshot(actorId);
+  }
+
+  public getArmMidpointWorldPosition(side: 'left' | 'right', out: THREE.Vector3): THREE.Vector3 {
+    if (this.rigVersion === 'v2') {
+      return this.v2Rig.getArmMidpointWorldPosition(side, out);
+    }
+    return this.getChestWorldPosition(out);
+  }
+
+  public getHandWorldPosition(side: 'left' | 'right', out: THREE.Vector3): THREE.Vector3 {
+    if (this.rigVersion === 'v2') {
+      return this.v2Rig.getHandWorldPosition(side, out);
+    }
+    return this.getPropWorldPosition(out);
+  }
+
+  public getFootWorldPosition(side: 'left' | 'right', out: THREE.Vector3): THREE.Vector3 {
+    if (this.rigVersion === 'v2') {
+      return this.v2Rig.getFootWorldPosition(side, out);
+    }
+    this.group.updateWorldMatrix(true, false);
+    return this.group.getWorldPosition(out);
   }
 
   public getHeadWorldPosition(out: THREE.Vector3): THREE.Vector3 {
@@ -2488,6 +2775,13 @@ export class ScientistCardRig {
   }
 
   public update(state: ScientistDrawState, cameraPos: THREE.Vector3) {
+    this.lastLowPolyState = state;
+    if (this.lowPolyRig) {
+      this.mesh.visible = false;
+      this.v2Rig.root.visible = false;
+      this.lowPolyRig.root.visible = true;
+      return;
+    }
     if (this.rigVersion === 'v2') {
       this.mesh.visible = false;
       this.v2Rig.root.visible = true;
@@ -2517,7 +2811,7 @@ export class ScientistCardRig {
     const qLean = Math.round((state.torsoLean || 0) * 16) / 16;
     const activeApp = state.appearance ?? this.appearance;
     const appKey = activeApp
-      ? `${activeApp.id}:${activeApp.headgear}:${activeApp.glasses}:${activeApp.coatColor}:${activeApp.vestColor}:${activeApp.outfitStyle ?? 'coat'}:${activeApp.hairStyle ?? 'short'}`
+      ? `${activeApp.id}:${activeApp.headgear}:${activeApp.glasses}:${activeApp.coatColor}:${activeApp.vestColor}:${activeApp.outfitStyle ?? 'coat'}:${activeApp.hairStyle ?? 'short'}:${activeApp.neckCollar ?? 'none'}`
       : 'default';
 
     const key = `${appKey}|${state.expression}|${state.pose}|${state.blink ? 1 : 0}|${state.hat ? 1 : 0}|${state.prop}|${qWalk}|${qTilt}|${qTalk}|${qRelYaw}|${qSquash}|${qLean}`;
@@ -2538,7 +2832,82 @@ export class ScientistCardRig {
     }
   }
 
+  public applyStickmanStyle(
+    style: StickmanStyleConfig,
+    timeSec: number,
+    dt: number,
+    exprHint: string,
+    isTalking: boolean,
+    blink: boolean,
+    seedIndex = 0,
+    extraOpts?: Parameters<Stickman3DRig['applyStickmanStyle']>[7],
+  ) {
+    if (this.lowPolyRig) {
+      const st = this.lastLowPolyState;
+      const poseStr = st?.pose ?? 'inspect';
+      let lpPose: LowPolyPoseId =
+        this.lowPolyModelId === 'lowpoly_scholar' ? 'scholar_present' : 'hands_on_hips';
+      if (poseStr === 'walk' || poseStr === 'think_walk' || poseStr === 'smug_stroll' || poseStr === 'phone_zombie_walk') {
+        lpPose = 'confident_walk';
+      } else if (poseStr === 'rush' || poseStr === 'flee_run' || poseStr === 'cardio_run') {
+        lpPose = 'fast_run';
+      } else if (poseStr === 'arms_crossed') {
+        lpPose = 'arms_crossed';
+      } else if (poseStr === 'wave_casual' || poseStr === 'thumbs_up' || poseStr === 'point_up') {
+        lpPose = 'wave_hi';
+      } else if (poseStr === 'drop_jaw' || poseStr === 'panic_head' || poseStr === 'blown_back' || poseStr === 'collar_shock') {
+        lpPose = 'shock_recoil';
+      } else if (poseStr === 'chat_talk' || poseStr === 'present') {
+        lpPose = 'talk_gesture';
+      } else if (poseStr === 'punch' || poseStr === 'boxer_shadow' || poseStr === 'boxer_charge_hook' || poseStr === 'wand_cast') {
+        lpPose = 'hero_ready';
+      } else if (poseStr === 'inspect' || poseStr === 'chat_listen') {
+        lpPose = 'living_idle';
+      }
+
+      let lpExpr: LowPolyExpressionId = 'confident';
+      if (exprHint === 'happy' || exprHint === 'eureka') lpExpr = 'happy';
+      else if (exprHint === 'shocked' || exprHint === 'exhausted') lpExpr = 'shocked';
+      else if (exprHint === 'smug' || exprHint === 'smirk' || exprHint === 'proud') lpExpr = 'smirk';
+      else if (exprHint === 'thinking' || exprHint === 'derp') lpExpr = 'thinking';
+      else if (exprHint === 'angry' || exprHint === 'strained' || exprHint === 'focused') lpExpr = 'focused';
+
+      this.lowPolyRig.update({
+        timeSec,
+        dt,
+        pose: lpPose,
+        expression: lpExpr,
+        walkPhase: st?.walkPhase,
+        talkPulse: isTalking ? Math.max(0.45, st?.talkPulse ?? 0.65) : (st?.talkPulse ?? 0),
+        blink,
+        facingYaw: st?.facingYaw ?? 0,
+        headTilt: st?.headTilt ?? 0,
+        torsoLean: st?.torsoLean ?? 0,
+        eyeLookX: st?.eyeLookX ?? 0,
+        windStrength: 0.4,
+      });
+      return;
+    }
+
+    if (this.rigVersion === 'v2') {
+      this.v2Rig.applyStickmanStyle(
+        style,
+        timeSec,
+        dt,
+        exprHint,
+        isTalking,
+        blink,
+        seedIndex,
+        extraOpts,
+      );
+    }
+  }
+
   public dispose() {
+    if (this.lowPolyRig) {
+      this.lowPolyRig.dispose();
+      this.lowPolyRig = null;
+    }
     this.v2Rig.dispose();
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();

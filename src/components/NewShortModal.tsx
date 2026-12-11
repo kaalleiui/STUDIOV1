@@ -27,7 +27,13 @@ import {
   getCharacterPreset,
 } from '../story/assetCatalog';
 import { createEmptyOverrides, DEFAULT_APP_PREFERENCES } from '../story/directorStore';
-import { alignScenesAndWordsToAudio, base64WavToBlob, decodeAudioBlob } from '../audio/rmsSync';
+import {
+  alignScenesAndWordsToAudio,
+  alignScenesWithSpeechWindows,
+  base64WavToBlob,
+  decodeAudioBlob,
+  SpeechWindow,
+} from '../audio/rmsSync';
 import { ScientistExpression, ScientistPose } from '../three/toonCast';
 
 export interface NewShortPrefill {
@@ -333,7 +339,31 @@ export const NewShortModal: React.FC<NewShortModalProps> = ({
         showHat: Boolean(sc.showHat),
       }));
 
-      const synced = alignScenesAndWordsToAudio(audioBuffer, rawBeats);
+      let speechWindows: SpeechWindow[] | null = null;
+      try {
+        const alignResp = await fetch('/api/studio/align-audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audioBase64: data.audioBase64,
+            mimeType: data.mimeType || 'audio/wav',
+            durationSec: audioBuffer.duration,
+            clauses: rawBeats.map((b, idx) => ({ index: idx + 1, phrase: b.phrase })),
+          }),
+        });
+        if (alignResp.ok) {
+          const alignJson = (await alignResp.json()) as { segments?: SpeechWindow[] };
+          if (Array.isArray(alignJson.segments) && alignJson.segments.length > 0) {
+            speechWindows = alignJson.segments;
+          }
+        }
+      } catch {
+        // Fallback to RMS alignment below if Gemini alignment endpoint is unavailable
+      }
+
+      const synced = speechWindows
+        ? alignScenesWithSpeechWindows(audioBuffer, rawBeats, speechWindows)
+        : alignScenesAndWordsToAudio(audioBuffer, rawBeats);
       // Set impact timestamps proportionally for beats flagged with impact
       synced.scenes.forEach((sc, idx) => {
         if (draft.scenes[idx]?.hasImpact) {

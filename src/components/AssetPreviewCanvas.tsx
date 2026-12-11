@@ -1,14 +1,29 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createToonGradient, updateOutlineViewportResolution } from '../three/shaders';
+import { createToonGradient, updateOutlineBoilState, updateOutlineViewportResolution } from '../three/shaders';
 import { buildPropMesh } from '../three/modularProps';
 import { ScientistCardRig, ScientistExpression, ScientistPose } from '../three/toonCast';
 import { buildPenicillinWorld } from '../three/worldBuilder';
 import { buildModularWorld } from '../three/modularWorldBuilder';
 import { buildPenicillinBuiltinProject, getCharacterPreset, STAGE_PALETTES } from '../story/assetCatalog';
 import { AssetCatalogEntry, CameraPresetId, ShortProject, StageThemeId } from '../story/studioTypes';
+import { StickmanStyleConfig } from '../story/directorStore';
 import { evaluateCameraForProject } from '../three/cameraMath';
+
+const SUPERPOWER_STUDIO_STYLE: StickmanStyleConfig = {
+  preset: 'plan_b_jacket',
+  bodyShape: 'cropped_jacket',
+  limbThickness: 0.54,
+  steppedFps: 12,
+  curvedLimbs: true,
+  expressive3DFace: true,
+  chunkyFootwearAndMittens: false,
+  comicEmotes3D: false,
+  bodyArchetype: 'standard',
+  comicEmoteOverride: 'none',
+  steppedAnimation: true,
+};
 
 interface AssetPreviewCanvasProps {
   asset: AssetCatalogEntry;
@@ -31,19 +46,25 @@ function makePreviewProjectForStage(theme: StageThemeId): ShortProject {
         ? getCharacterPreset('gym_coach')
         : theme === 'gym_studio'
           ? getCharacterPreset('gym_girl_mc')
-          : base.character,
+          : theme === 'city_street'
+            ? getCharacterPreset('bima_rebel')
+            : base.character,
     signTitle:
       theme === 'gym'
         ? 'IRON STUDIO'
         : theme === 'gym_studio'
           ? 'STUDIO YOGA'
-          : theme.replace('_', ' ').toUpperCase(),
+          : theme === 'city_street'
+            ? 'KOTA PANTAUAN'
+            : theme.replace('_', ' ').toUpperCase(),
     signSubtitle:
       theme === 'gym'
         ? 'FITNESS GYM WORLD'
         : theme === 'gym_studio'
           ? 'QUIET STUDIO ROOM'
-          : 'MODULAR 3D STAGE',
+          : theme === 'city_street'
+            ? 'WAJIB TATAP LAYAR'
+            : 'MODULAR 3D STAGE',
     propIds:
       theme === 'gym'
         ? ['treadmill', 'weight_bench', 'dumbbell_rack']
@@ -52,7 +73,7 @@ function makePreviewProjectForStage(theme: StageThemeId): ShortProject {
           : theme === 'cozy_desk'
             ? ['laptop', 'coffee_mug', 'chalkboard']
             : theme === 'city_street'
-              ? ['streetlamp', 'laptop']
+              ? ['city_fountain', 'city_bench_planter', 'prank_camera_rig']
               : theme === 'ocean_deck'
                 ? ['ship_wheel', 'spyglass']
                 : theme === 'minimal_stage'
@@ -120,7 +141,7 @@ export const AssetPreviewCanvas: React.FC<AssetPreviewCanvasProps> = ({
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#0f131d');
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 60);
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 150);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
@@ -217,31 +238,48 @@ export const AssetPreviewCanvas: React.FC<AssetPreviewCanvasProps> = ({
       if (initPose === 'bench_press' || initPose === 'deadlift') {
         camera.position.set(1.85, 1.32, 2.35);
         controls.target.set(0, 0.85, -0.18);
+      } else if (initPose === 'log_roll' || initPose === 'pack_mat') {
+        camera.position.set(1.65, 1.28, 2.35);
+        controls.target.set(0, 0.36, 0);
       } else {
         camera.position.set(0, 1.25, 2.85);
         controls.target.set(0, 1.08, 0);
       }
       controls.update();
 
+      const isSuperpowerAsset =
+        charPreset.outfitStyle === 'superpower_time' || charPreset.outfitStyle === 'lilac_tee_skirt';
+      let lastFrameT = 0;
+
       onFrame = (t) => {
-        const pose =
+        const dt = Math.max(0.008, Math.min(0.05, t - lastFrameT));
+        lastFrameT = t;
+        // Snappy 12fps stepped animation for Studio Stickman Plan B characters!
+        const animT = isSuperpowerAsset ? Math.floor(t * 12) / 12 : t;
+        if (isSuperpowerAsset) {
+          updateOutlineBoilState(t, 0.0075);
+        }
+
+        const rawPose =
           asset.category === 'animations' && asset.animationSet
             ? asset.animationSet.pose
             : poseRef.current;
+        const pose: ScientistPose = rawPose;
+
         const autoExpr: ScientistExpression =
-          pose === 'drop_jaw' || pose === 'phone_check'
+          pose === 'drop_jaw' || pose === 'phone_check' || pose === 'collar_shock' || pose === 'lightning_strike'
             ? 'shocked'
             : pose === 'point_up'
               ? 'eureka'
-              : pose === 'present'
+              : pose === 'present' || pose === 'smug_stroll' || isSuperpowerAsset
                 ? 'proud'
-                : pose === 'scratch' || pose === 'look_around'
+                : pose === 'scratch' || pose === 'look_around' || pose === 'head_shake' || pose === 'look_sky'
                   ? 'thinking'
-                  : pose === 'lift' || pose === 'bench_press' || pose === 'deadlift'
+                  : pose === 'lift' || pose === 'bench_press' || pose === 'deadlift' || pose === 'lat_pulldown' || pose === 'pec_fly'
                     ? 'strained'
                     : pose === 'punch'
                       ? 'hyped'
-                      : pose === 'yoga_bend' || pose === 'sneak_photo'
+                      : pose === 'yoga_bend' || pose === 'sneak_photo' || pose === 'log_roll' || pose === 'pack_mat' || pose === 'elliptical_stride' || pose === 'phone_zombie_walk'
                         ? 'focused'
                         : 'happy';
         const expression: ScientistExpression =
@@ -252,56 +290,106 @@ export const AssetPreviewCanvas: React.FC<AssetPreviewCanvasProps> = ({
         const prop =
           asset.category === 'animations' && asset.animationSet
             ? asset.animationSet.heldProp
-            : pose === 'phone_check' || pose === 'sneak_photo'
-              ? 'smartphone'
-              : pose === 'bench_press' || pose === 'deadlift'
-                ? 'barbell'
-                : pose === 'inspect'
-                  ? charPreset.id.startsWith('gym_')
-                    ? 'dumbbell'
-                    : 'magnifier'
-                  : pose === 'lift'
-                    ? 'dumbbell'
-                    : pose === 'present'
-                      ? charPreset.id.startsWith('gym_')
-                        ? 'dumbbell'
-                        : 'penicillin'
-                      : 'none';
+            : isSuperpowerAsset && rawPose === 'inspect'
+              ? 'none'
+              : pose === 'phone_check' || pose === 'sneak_photo' || pose === 'phone_zombie_walk' || pose === 'look_sky'
+                ? charPreset.id === 'city_citizen_a'
+                  ? 'black_cutting_board'
+                  : charPreset.id === 'city_citizen_b'
+                    ? 'white_bread_slice'
+                    : charPreset.id === 'city_mayor'
+                      ? 'broken_calculator'
+                      : charPreset.id === 'bima_rebel'
+                        ? 'dead_smartphone'
+                        : 'smartphone'
+                : pose === 'smug_stroll'
+                  ? 'dead_smartphone'
+                  : pose === 'chug_soda' || pose === 'chug_soda_wild' || pose === 'wave_casual'
+                    ? 'soda_bottle_2l'
+                    : pose === 'write_clipboard'
+                      ? 'clipboard'
+                      : pose === 'overhead_press' || pose === 'squat_heavy'
+                        ? 'heavy_barbell'
+                        : pose === 'bench_press' || pose === 'deadlift'
+                          ? 'barbell'
+                          : pose === 'inspect'
+                            ? charPreset.id.startsWith('gym_')
+                              ? 'dumbbell'
+                              : charPreset.id === 'bima_rebel'
+                                ? 'dead_smartphone'
+                                : 'magnifier'
+                            : pose === 'lift'
+                              ? 'dumbbell'
+                              : pose === 'walk' && charPreset.id === 'gym_log_guy'
+                                ? 'rolled_mat'
+                                : pose === 'present'
+                                  ? charPreset.id.startsWith('gym_')
+                                    ? 'dumbbell'
+                                    : isSuperpowerAsset
+                                      ? 'none'
+                                      : 'penicillin'
+                                  : 'none';
 
         const walkPhase =
-          pose === 'rush' || pose === 'cardio_run' || pose === 'flee_run'
-            ? t * 8.4
-            : pose === 'walk'
-              ? t * 5.2
-              : pose === 'lift' || pose === 'punch'
-                ? t * 4.8
-                : pose === 'bench_press' || pose === 'deadlift'
-                  ? t * 3.8
-                  : pose === 'stretch' || pose === 'yoga_bend' || pose === 'look_around'
-                    ? t * 2.4
-                    : 0;
+          pose === 'rush' || pose === 'cardio_run' || pose === 'flee_run' || pose === 'chug_soda_wild'
+            ? animT * 8.4
+            : pose === 'collar_shock' || pose === 'lightning_strike' || pose === 'panic_head' || pose === 'blown_back'
+              ? animT * 7.2
+              : pose === 'walk' || pose === 'log_roll' || pose === 'phone_zombie_walk' || pose === 'smug_stroll'
+                ? animT * 5.2
+                : pose === 'lift' || pose === 'punch' || pose === 'shoulder_roll' || pose === 'head_shake' || pose === 'reveal_laugh' || pose === 'sit_sofa' || pose === 'pushup' || pose === 'chug_soda' || pose === 'wave_casual' || pose === 'pat_shoulder' || pose === 'vomit_bucket'
+                  ? animT * 4.8
+                  : pose === 'bench_press' || pose === 'deadlift' || pose === 'pack_mat' || pose === 'overhead_press' || pose === 'squat_heavy' || pose === 'spot_barbell' || pose === 'sit_bench_pant' || pose === 'stomach_ache' || pose === 'write_clipboard' || pose === 'flex_bicep'
+                    ? animT * 3.8
+                    : pose === 'lat_pulldown'
+                      ? animT * 2.2
+                      : pose === 'pec_fly'
+                        ? animT * 2.1
+                        : pose === 'elliptical_stride'
+                          ? animT * 3.4
+                          : pose === 'stretch' || pose === 'yoga_bend' || pose === 'look_around' || pose === 'leg_stretch' || pose === 'look_sky' || pose === 'chat_talk' || pose === 'chat_listen' || pose === 'face_stare' || pose === 'arms_crossed' || pose === 'thumbs_up' || pose === 'lazy_lounge' || (isSuperpowerAsset && pose === 'inspect')
+                            ? animT * 2.4
+                            : 0;
+
+        const isBlinking = Math.sin(animT * 2.2) > 0.96;
+        // Keep MC Superpower Time's iconic smirk closed during turnaround idle (subtle breath only)
+        const talkPulse = isSuperpowerAsset && rawPose === 'inspect' ? 0.1 : Math.sin(animT * 10) * 0.5 + 0.5;
 
         rig.update(
           {
             expression,
             pose,
-            blink: Math.sin(t * 2.2) > 0.96,
+            blink: isBlinking,
             hat: charPreset.headgear !== 'none',
             prop,
             walkPhase,
-            headTilt: Math.sin(t * 2) * 0.05,
-            talkPulse: Math.sin(t * 10) * 0.5 + 0.5,
-            facingYaw: autoSpinRef.current ? t * 0.85 : 0.25,
+            headTilt: Math.sin(animT * 2) * (isSuperpowerAsset ? 0.035 : 0.05),
+            talkPulse,
+            facingYaw: autoSpinRef.current ? t * 0.75 : 0.18,
             squashY:
-              expression === 'strained'
-                ? 0.97 + Math.abs(Math.sin(t * 5)) * 0.04
-                : 1,
+              pose === 'log_roll'
+                ? 1
+                : expression === 'strained'
+                  ? 0.97 + Math.abs(Math.sin(animT * 5)) * 0.04
+                  : 1,
             torsoLean: 0,
             appearance: charPreset,
-            eyeLookX: pose === 'look_around' ? Math.sin(t * 4.8) : 0,
+            eyeLookX: pose === 'look_around' ? Math.sin(animT * 4.8) : 0,
           },
           camera.position,
         );
+
+        if (isSuperpowerAsset) {
+          rig.applyStickmanStyle(
+            SUPERPOWER_STUDIO_STYLE,
+            animT,
+            dt,
+            expression,
+            talkPulse > 0.45,
+            isBlinking,
+            1,
+          );
+        }
       };
     } else if (asset.category === 'cameras' && asset.cameraPresetId) {
       const floor = new THREE.Mesh(
@@ -478,6 +566,7 @@ export const AssetPreviewCanvas: React.FC<AssetPreviewCanvasProps> = ({
 
     return () => {
       disposed = true;
+      updateOutlineBoilState(0, 0);
       cancelAnimationFrame(rafId);
       ro.disconnect();
       controls.dispose();

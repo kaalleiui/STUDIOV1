@@ -67,6 +67,12 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   }, [projects, search, themeFilter, folderFilter]);
 
   const stageLabel = (theme: StageThemeId) => {
+    if (theme === 'school_nilai_nol') return 'Ruang Kelas (4 Set)';
+    if (theme === 'marathon_421') return 'Maraton 421x (22 Adegan)';
+    if (theme === 'superpower_time_4380') return 'Time Rewind 4,380x (16 Scenes)';
+    if (theme === 'bank_robbery_queue') return 'Bank Lobby (16 Scenes · Plan B)';
+    if (theme === 'boxing_time_freeze') return 'Boxing Ring · Time-Freeze (15 Scenes)';
+    if (theme === 'dentist_clinic_scared') return 'Klinik Dokter Gigi (19 Cuts)';
     return STAGE_ASSETS.find((s) => s.stageThemeId === theme)?.name ?? theme;
   };
 

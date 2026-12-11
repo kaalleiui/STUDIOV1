@@ -1,6 +1,7 @@
 import { WordTiming } from './penicillinData';
 import { SubtitleCaseMode, SubtitleDisplayMode } from './directorStore';
 import { StudioSceneBeat } from './studioTypes';
+import { findBeatBinary, findSpanBinary } from '../three/timingLookup';
 
 export interface SubtitleToken {
   text: string;
@@ -15,6 +16,17 @@ export interface ActiveSubtitleCue {
   hasEmphasis: boolean;
 }
 
+interface BuiltChunk {
+  start: number;
+  end: number;
+  words: WordTiming[];
+}
+
+const chunkCache = new WeakMap<
+  WordTiming[],
+  { phrase_2?: BuiltChunk[]; phrase_4?: BuiltChunk[] }
+>();
+
 function formatTokenText(word: string, caseMode: SubtitleCaseMode): string {
   return caseMode === 'uppercase' ? word.toUpperCase() : word;
 }
@@ -23,8 +35,8 @@ function buildChunks(
   timings: WordTiming[],
   maxWords: number,
   maxChars: number,
-): { start: number; end: number; words: WordTiming[] }[] {
-  const chunks: { start: number; end: number; words: WordTiming[] }[] = [];
+): BuiltChunk[] {
+  const chunks: BuiltChunk[] = [];
   let current: WordTiming[] = [];
   let charCount = 0;
 
@@ -57,6 +69,27 @@ function buildChunks(
   return chunks;
 }
 
+function getCachedChunks(
+  timings: WordTiming[],
+  mode: 'phrase_2' | 'phrase_4',
+): BuiltChunk[] {
+  let entry = chunkCache.get(timings);
+  if (!entry) {
+    entry = {};
+    chunkCache.set(timings, entry);
+  }
+  if (mode === 'phrase_2') {
+    if (!entry.phrase_2) {
+      entry.phrase_2 = buildChunks(timings, 3, 19);
+    }
+    return entry.phrase_2;
+  }
+  if (!entry.phrase_4) {
+    entry.phrase_4 = buildChunks(timings, 5, 32);
+  }
+  return entry.phrase_4;
+}
+
 export function getActiveSubtitleCue(
   scenes: StudioSceneBeat[],
   wordTimings: WordTiming[],
@@ -66,9 +99,13 @@ export function getActiveSubtitleCue(
   includePausedFallback = false,
 ): ActiveSubtitleCue | null {
   if (mode === 'sentence') {
+    const candidate = scenes.length > 0 ? findBeatBinary(scenes, t) : undefined;
     const activeScene =
-      scenes.find((sc) => t >= sc.start && t < sc.end) ??
-      (includePausedFallback ? scenes[0] : undefined);
+      candidate && t >= candidate.start && t < candidate.end
+        ? candidate
+        : includePausedFallback
+          ? scenes[0]
+          : undefined;
     if (!activeScene || !activeScene.phrase.trim()) return null;
 
     const emphSet = (activeScene.emphasisWords ?? []).map((e) => e.toLowerCase());
@@ -87,13 +124,12 @@ export function getActiveSubtitleCue(
   }
 
   if (mode === 'phrase_2' || mode === 'phrase_4') {
-    const chunks =
-      mode === 'phrase_2'
-        ? buildChunks(wordTimings, 3, 19)
-        : buildChunks(wordTimings, 5, 32);
-    let found = chunks.find((c) => t >= c.start && t < c.end);
-    if (!found && includePausedFallback) {
-      const activeScene = scenes.find((sc) => t >= sc.start && t < sc.end) ?? scenes[0];
+    const chunks = getCachedChunks(wordTimings, mode);
+    let found = findSpanBinary(chunks, t);
+    if (!found && includePausedFallback && chunks.length > 0) {
+      const candidate = scenes.length > 0 ? findBeatBinary(scenes, t) : undefined;
+      const activeScene =
+        candidate && t >= candidate.start && t < candidate.end ? candidate : scenes[0];
       found =
         chunks.find((c) => c.words[0]?.sceneId === activeScene?.id) ?? chunks[0];
     }
@@ -112,9 +148,11 @@ export function getActiveSubtitleCue(
   }
 
   // Default: 'word'
-  let word = wordTimings.find((w) => t >= w.start && t < w.end) ?? null;
-  if (!word && includePausedFallback) {
-    const activeScene = scenes.find((sc) => t >= sc.start && t < sc.end) ?? scenes[0];
+  let word = findSpanBinary(wordTimings, t);
+  if (!word && includePausedFallback && wordTimings.length > 0) {
+    const candidate = scenes.length > 0 ? findBeatBinary(scenes, t) : undefined;
+    const activeScene =
+      candidate && t >= candidate.start && t < candidate.end ? candidate : scenes[0];
     word =
       wordTimings.find((w) => w.sceneId === activeScene?.id) ??
       wordTimings[0] ??

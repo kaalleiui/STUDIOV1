@@ -18,12 +18,12 @@ import {
 } from '../story/directorStore';
 import type { PropAssetId } from '../story/studioTypes';
 import { buildPropMesh, BuiltProp } from './modularProps';
+import { create2dCanvas, createCanvasTexture, get2dContext } from './canvasFactory';
+import type { ClippingCollider } from './clippingDebugger';
 
 function makeWoodPlankTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
-  const ctx = c.getContext('2d')!;
+  const c = create2dCanvas(512, 512);
+  const ctx = get2dContext(c);
   ctx.fillStyle = '#a86b3e';
   ctx.fillRect(0, 0, 512, 512);
 
@@ -36,7 +36,7 @@ function makeWoodPlankTexture(): THREE.CanvasTexture {
     const jx = ((i * 173) % 360) + 60;
     ctx.fillRect(jx, y, 3, 64);
   }
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -45,10 +45,8 @@ function makeWoodPlankTexture(): THREE.CanvasTexture {
 }
 
 function makeTileTexture(c1: string, c2: string, seam: string): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
+  const c = create2dCanvas(256, 256);
+  const ctx = get2dContext(c);
   ctx.fillStyle = seam;
   ctx.fillRect(0, 0, 256, 256);
   const step = 64;
@@ -58,7 +56,7 @@ function makeTileTexture(c1: string, c2: string, seam: string): THREE.CanvasText
       ctx.fillRect(x * step + 2, y * step + 2, step - 4, step - 4);
     }
   }
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -73,10 +71,8 @@ function makeSignTexture(
   fg: string,
   accent: string,
 ): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
+  const c = create2dCanvas(512, 256);
+  const ctx = get2dContext(c);
 
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 512, 256);
@@ -98,16 +94,14 @@ function makeSignTexture(
   ctx.fillStyle = accent;
   ctx.fillText(subtitle, 256, 188);
 
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
 function makeCalendarTexture(month: string, day: string, highlight: string): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 320;
-  const ctx = c.getContext('2d')!;
+  const c = create2dCanvas(256, 320);
+  const ctx = get2dContext(c);
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(0, 0, 256, 320);
 
@@ -127,32 +121,28 @@ function makeCalendarTexture(month: string, day: string, highlight: string): THR
   ctx.font = 'bold 130px sans-serif';
   ctx.fillText(day, 128, 224);
 
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
 function makeContactShadowTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
-  const ctx = c.getContext('2d')!;
+  const c = create2dCanvas(128, 128);
+  const ctx = get2dContext(c);
   const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 60);
   grad.addColorStop(0, 'rgba(18, 14, 28, 0.56)');
   grad.addColorStop(0.55, 'rgba(18, 14, 28, 0.24)');
   grad.addColorStop(1, 'rgba(18, 14, 28, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
 function makeLightShaftTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
+  const c = create2dCanvas(128, 256);
+  const ctx = get2dContext(c);
   const vGrad = ctx.createLinearGradient(0, 0, 0, 256);
   vGrad.addColorStop(0, 'rgba(255, 244, 210, 0.42)');
   vGrad.addColorStop(0.55, 'rgba(255, 240, 200, 0.16)');
@@ -170,7 +160,7 @@ function makeLightShaftTexture(): THREE.CanvasTexture {
   ctx.fillStyle = hGrad;
   ctx.fillRect(0, 0, 128, 256);
 
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -180,11 +170,9 @@ function makeEffectCardMesh(
   mood: 'smug' | 'panicked' | 'chill' | 'glow',
   size = 0.42,
 ): THREE.Mesh {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
+  const c = create2dCanvas(256, 256);
   drawMicrobeCard(c, kind, mood);
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.MeshBasicMaterial({
     map: tex,
@@ -195,17 +183,33 @@ function makeEffectCardMesh(
   return new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
 }
 
+export interface TimeRewindVisualState {
+  active: boolean;
+  desaturate: number;
+  rippleRadius: number;
+  rippleStrength: number;
+  rippleWorldOrigin: THREE.Vector3;
+  time: number;
+  exemptObject: THREE.Object3D | null;
+}
+
 export interface WorldHandles {
   root: THREE.Group;
   scientist: ScientistCardRig;
   editableObjects: Record<EditableObjectId, THREE.Object3D>;
   editableLabels?: Record<string, string>;
+  getSceneEditableIds?: (sceneId: number) => EditableObjectId[];
   baseTransforms: Record<
     EditableObjectId,
-    { pos: THREE.Vector3; rotY: number; scale: number }
+    { pos: THREE.Vector3; rotX?: number; rotY: number; rotZ?: number; scale: number }
   >;
   getActiveBoxesForScene: (sceneId: number, visualStage?: number) => THREE.Box3[];
   getFocusContext?: (sceneId: number, visualStage?: number) => CameraFocusContext;
+  getTimeRewindState?: () => TimeRewindVisualState | null;
+  colliders?: ClippingCollider[];
+  floorY?: number;
+  floorZones?: import('./collisionMath').FloorSurfaceZone[];
+  getMotionDebugSnapshots?: () => import('./animeAnimationEngine').RigMotionDebugSnapshot[];
   petriUniforms: PetriShaderUniforms;
   backdropUniforms: {
     uTopColor: THREE.IUniform<THREE.Color>;
@@ -225,6 +229,7 @@ export interface WorldHandles {
     visualStage?: number,
   ) => void;
   syncBillboardsToCamera?: (cameraPos: THREE.Vector3) => void;
+  updateSignText?: (title: string, subtitle: string) => void;
   dispose: () => void;
 }
 
@@ -1365,7 +1370,10 @@ export function buildPenicillinWorld(
         base.pos.z + (ov?.posDelta[2] ?? 0),
       );
       obj.rotation.y = base.rotY + (ov?.rotYDelta ?? 0);
-      obj.scale.setScalar(base.scale * (ov?.scaleMul ?? 1));
+      const sx = base.scale * (ov?.scaleMul ?? 1) * (ov?.scaleXYZ?.[0] ?? 1);
+      const sy = base.scale * (ov?.scaleMul ?? 1) * (ov?.scaleXYZ?.[1] ?? 1);
+      const sz = base.scale * (ov?.scaleMul ?? 1) * (ov?.scaleXYZ?.[2] ?? 1);
+      obj.scale.set(sx, sy, sz);
     }
 
     if (scientist.group.visible) {
@@ -1462,6 +1470,57 @@ export function buildPenicillinWorld(
     });
   };
 
+  const colliders: ClippingCollider[] = [
+    {
+      id: 'scientist',
+      label: 'Scientist',
+      kind: 'character',
+      object: scientist.group,
+      editableId: 'scientist',
+      useSubMeshes: true,
+    },
+    {
+      id: 'benchGroup',
+      label: 'Lab Bench',
+      kind: 'equipment',
+      object: benchGroup,
+      editableId: 'benchGroup',
+      useSubMeshes: true,
+    },
+    {
+      id: 'heroDish',
+      label: 'Hero Petri Dish',
+      kind: 'prop',
+      object: heroDishGroup,
+      editableId: 'heroDish',
+      useSubMeshes: true,
+    },
+    {
+      id: 'stackGroup',
+      label: 'Petri Stack',
+      kind: 'prop',
+      object: stackGroup,
+      editableId: 'stackGroup',
+      useSubMeshes: true,
+    },
+    {
+      id: 'scopeGroup',
+      label: 'Microscope',
+      kind: 'prop',
+      object: scopeGroup,
+      editableId: 'scopeGroup',
+      useSubMeshes: true,
+    },
+    {
+      id: 'penicillinGroup',
+      label: 'Penicillin Bottle',
+      kind: 'prop',
+      object: penicillinGroup,
+      editableId: 'penicillinGroup',
+      useSubMeshes: true,
+    },
+  ];
+
   return {
     root,
     scientist,
@@ -1470,6 +1529,8 @@ export function buildPenicillinWorld(
     baseTransforms,
     getActiveBoxesForScene,
     getFocusContext,
+    colliders,
+    floorY: 0,
     petriUniforms,
     backdropUniforms,
     keyLight,

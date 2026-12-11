@@ -1,3 +1,5 @@
+import { findBeatBinary, findSpanBinary } from '../three/timingLookup';
+
 export type LightPresetKey =
   | 'london_day'
   | 'vacation_golden'
@@ -470,16 +472,9 @@ function buildWordTimings(): WordTiming[] {
 export const WORD_TIMINGS: WordTiming[] = buildWordTimings();
 
 export function getSceneAtTime(t: number): SceneBeat {
-  for (let i = SCENES.length - 1; i >= 0; i--) {
-    if (t >= SCENES[i].start) return SCENES[i];
-  }
-  return SCENES[0];
+  return findBeatBinary(SCENES, t);
 }
 
 export function getWordAtTime(t: number): WordTiming | null {
-  for (let i = 0; i < WORD_TIMINGS.length; i++) {
-    const w = WORD_TIMINGS[i];
-    if (t >= w.start && t < w.end) return w;
-  }
-  return null;
+  return findSpanBinary(WORD_TIMINGS, t);
 }

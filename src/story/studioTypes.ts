@@ -10,6 +10,12 @@ export type StageThemeId =
   | 'ocean_deck'
   | 'gym'
   | 'gym_studio'
+  | 'school_nilai_nol'
+  | 'marathon_421'
+  | 'superpower_time_4380'
+  | 'bank_robbery_queue'
+  | 'boxing_time_freeze'
+  | 'dentist_clinic_scared'
   | 'minimal_stage';
 
 export type PropAssetId =
@@ -40,7 +46,23 @@ export type PropAssetId =
   | 'yoga_mat_flat'
   | 'gym_bag_bottle'
   | 'studio_bench'
-  | 'cctv_camera';
+  | 'cctv_camera'
+  | 'long_gym_mat'
+  | 'rolled_gym_mat'
+  | 'city_fountain'
+  | 'prank_camera_rig'
+  | 'prank_tv_screen'
+  | 'city_bench_planter'
+  | 'shock_control_box'
+  | 'arcane_grimoire'
+  | 'magic_wand'
+  | 'magic_rune_circle'
+  | 'elemental_crystal_orb'
+  | 'magic_fire_orb'
+  | 'magic_water_orb'
+  | 'magic_wind_vortex'
+  | 'magic_earth_spire'
+  | 'magic_lightning_arc';
 
 export type CameraPresetId =
   | 'dutch_sweep'
@@ -62,7 +84,9 @@ export type HeadgearStyle =
   | 'bandana'
   | 'chef'
   | 'visor'
-  | 'cap';
+  | 'cap'
+  | 'headband'
+  | 'heart_headband';
 
 export type HeldPropId =
   | 'none'
@@ -76,7 +100,22 @@ export type HeldPropId =
   | 'flashlight'
   | 'dumbbell'
   | 'barbell'
-  | 'smartphone';
+  | 'smartphone'
+  | 'rolled_mat'
+  | 'dead_smartphone'
+  | 'black_cutting_board'
+  | 'white_bread_slice'
+  | 'broken_calculator'
+  | 'soda_bottle_2l'
+  | 'clipboard'
+  | 'water_tumbler'
+  | 'water_bottle'
+  | 'protein_tumbler_p'
+  | 'heavy_barbell'
+  | 'mega_barbell'
+  | 'magic_wand'
+  | 'grimoire'
+  | 'grimoire_and_wand';
 
 export type ModularLightMood =
   | 'morning_day'
@@ -105,7 +144,8 @@ export type SfxPresetId =
   | 'sfx_camera_shutter'
   | 'sfx_footsteps_tense'
   | 'sfx_whoosh_dark'
-  | 'sfx_gasp_chime';
+  | 'sfx_gasp_chime'
+  | 'sfx_electric_zap';
 
 export interface CharacterAppearance {
   id: string;
@@ -121,8 +161,20 @@ export interface CharacterAppearance {
   hatBandColor: string;
   glasses: boolean;
   mustache: boolean;
-  outfitStyle?: 'coat' | 'gym_crop' | 'gym_tank' | 'hoodie';
-  hairStyle?: 'short' | 'ponytail' | 'bald';
+  outfitStyle?:
+    | 'coat'
+    | 'gym_crop'
+    | 'gym_tank'
+    | 'hoodie'
+    | 'casual_jacket'
+    | 'mayor_suit'
+    | 'superpower_time'
+    | 'lilac_tee_skirt'
+    | 'casual_tee_pants';
+  hairStyle?: 'short' | 'ponytail' | 'bald' | 'spiky_blonde' | 'high_ponytail_scrunchie';
+  footwearStyle?: 'classic' | 'sneaker' | 'pointed_yellow' | 'sleek_black';
+  neckCollar?: 'none' | 'intact' | 'broken';
+  whistle?: boolean;
 }
 
 export interface StagePalette {
@@ -164,7 +216,66 @@ export interface StudioSceneBeat extends SceneBeat {
   primaryEndPos?: [number, number, number];
   primaryVisible?: boolean;
   secondaryActor?: SecondaryActorCue;
-  cameraTarget?: 'primary' | 'secondary';
+  cameraTarget?:
+    | 'primary'
+    | 'secondary'
+    | 'bg_lifter'
+    | 'bg_runner'
+    | 'bg_row'
+    | 'bg_fountain'
+    | 'bg_bread'
+    | 'bg_mayor'
+    | 'bg_shock'
+    | 'bg_lookup'
+    | 'bg_stare_face'
+    | 'bg_powerbox'
+    | 'bg_chat_a'
+    | 'bg_chat_b'
+    | 'space_earth'
+    | 'cctv_bima'
+    | 'side_tracking'
+    | 'bg_tv'
+    | 'living_room_tv'
+    | 'ep3_press_low'
+    | 'ep3_wide_squat'
+    | 'ep3_ecu_bicep'
+    | 'ep3_profile_pant'
+    | 'ep3_final_rep'
+    | 'ep3_trainer_cu'
+    | 'ep3_trainer_pov'
+    | 'ep3_pushup_crane'
+    | 'ep3_bubble_supp'
+    | 'ep3_bubble_diet'
+    | 'ep3_bubble_super'
+    | 'ep3_bench_track'
+    | 'ep3_ots_clipboard'
+    | 'ep3_bubble_water'
+    | 'ep3_bubble_shaker'
+    | 'ep3_whip_pivot'
+    | 'ep3_trainer_jaw'
+    | 'ep3_soda_caught'
+    | 'ep3_soda_orbit'
+    | 'ep3_soda_2l'
+    | 'ep3_panic_trainer'
+    | 'ep3_bubble_stomach'
+    | 'ep3_bubble_sugar'
+    | 'ep3_bottle_floor'
+    | 'ep3_refreshed'
+    | 'ep3_finale';
+  bgExtrasPose?: ScientistPose;
+  bgExtrasExpression?: ScientistExpression;
+  beatEffect?:
+    | 'lightning'
+    | 'shock'
+    | 'prank_live'
+    | 'sweat_wet'
+    | 'aura_gold'
+    | 'aura_orange'
+    | 'red_spotlight'
+    | 'alarm_panic'
+    | 'shockwave_finale'
+    | 'cold_pivot'
+    | 'shatter_bubble';
   sfxId?: SfxPresetId;
   impactSfxId?: SfxPresetId;
 }
@@ -182,6 +293,8 @@ export interface ShortProject {
   createdAt: string;
   updatedAt: string;
   isBuiltIn?: boolean;
+  templateVersion?: number;
+  noOnScreenText?: boolean;
   thumbnailDataUrl?: string;
   stageTheme: StageThemeId;
   palette: StagePalette;

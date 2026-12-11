@@ -90,7 +90,7 @@ export const ExportMp4Modal: React.FC<ExportMp4ModalProps> = ({
         project,
         resolution,
         fps: 30,
-        showSubtitles,
+        showSubtitles: project.noOnScreenText ? false : showSubtitles,
         bloomEnabled,
         bloomStrength,
         includeAudio,

@@ -11,45 +11,54 @@ import {
   Pause,
   Play,
   Plus,
+  Redo2,
   RotateCcw,
   Save,
   Sliders,
   Sparkles,
   Subtitles,
+  Undo2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { DirectorPanel } from './components/DirectorPanel';
 import { ExportMp4Modal } from './components/ExportMp4Modal';
 import { ShortStage, TelemetrySnapshot } from './components/ShortStage';
+import type {
+  ClippingIssue,
+  ColliderCoverageSummary,
+  QaInspectOverlayPayload,
+} from './three/clippingDebugger';
+import type { EpisodeQaReport, QaCheckIssue } from './three/sceneQaAuditor';
+import type { LookdevConfig, QaPacingProfileId } from './story/cinemaGrammar';
+import { sanitizeLookdevConfig } from './story/cinemaGrammar';
 import { GalleryView } from './components/GalleryView';
 import { AssetsLibraryView } from './components/AssetsLibraryView';
+import { StickmanLabView } from './components/StickmanLabView';
 import { NewShortModal, NewShortPrefill } from './components/NewShortModal';
+import { WaveformTimeline } from './components/WaveformTimeline';
 import {
   CameraSceneOverride,
+  CharacterAnimOverride,
   createEmptyOverrides,
-  DirectorOverrides,
+  CustomBlockItem,
+  CustomBlockKind,
+  DEFAULT_APP_PREFERENCES,
   EditableObjectId,
+  getCameraOverride,
   LightingSceneOverride,
   ObjectTransformOverride,
   parseSettingsBundleJson,
   removeAndShiftPropOverrides,
+  sanitizeStickmanStyleConfig,
   sanitizeSubtitlePreferences,
   saveAppPreferences,
   saveDirectorOverrides,
   saveSettingsCheckpoint,
+  StickmanStyleConfig,
   SubtitlePreferences,
 } from './story/directorStore';
-import {
-  deleteProject,
-  duplicateProject,
-  initAndListProjects,
-  parseImportedProjectBundle,
-  resetPenicillinProject,
-  saveProject,
-  serializeProjectBundle,
-} from './story/projectStore';
-import { buildPenicillinBuiltinProject } from './story/assetCatalog';
+import { saveProject } from './story/projectStore';
 import {
   AssetCatalogEntry,
   BgmPresetId,
@@ -57,10 +66,12 @@ import {
   SfxPresetId,
   ShortProject,
 } from './story/studioTypes';
-import { getBeatAtTime } from './three/cameraMath';
-import { SfxEngine } from './audio/sfxStingers';
+import { findBeatBinary } from './three/timingLookup';
+import { useDirectorHistory } from './hooks/useDirectorHistory';
+import { usePlaybackClock } from './hooks/usePlaybackClock';
+import { useProjectLibrary } from './hooks/useProjectLibrary';
 
-type StudioView = 'gallery' | 'assets' | 'editor';
+type StudioView = 'gallery' | 'assets' | 'stickman_lab' | 'editor';
 
 function formatTime(sec: number, maxSec: number): string {
   const clamped = Math.max(0, Math.min(maxSec, sec));
@@ -68,59 +79,25 @@ function formatTime(sec: number, maxSec: number): string {
 }
 
 export default function App() {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const sfxRef = useRef<SfxEngine | null>(null);
-  const currentTimeRef = useRef<number>(0);
-
   const [view, setView] = useState<StudioView>('gallery');
-  const [projects, setProjects] = useState<ShortProject[]>(() => [buildPenicillinBuiltinProject()]);
-  const [activeProjectId, setActiveProjectId] = useState<string>('penicillin-1928');
   const [newShortOpen, setNewShortOpen] = useState<boolean>(false);
   const [newShortPrefill, setNewShortPrefill] = useState<NewShortPrefill | null>(null);
-  const [importError, setImportError] = useState<string | null>(null);
 
-  const activeProject = useMemo(
-    () => projects.find((p) => p.id === activeProjectId) ?? projects[0],
-    [projects, activeProjectId],
-  );
-
-  // Audio Object URL management for Blob voiceovers
-  const resolvedAudioUrl = useMemo(() => {
-    if (!activeProject) return '';
-    if (activeProject.audioSource.kind === 'url') {
-      return activeProject.audioSource.url;
-    }
-    return URL.createObjectURL(activeProject.audioSource.blob);
-  }, [activeProject]);
-
-  useEffect(() => {
-    return () => {
-      if (resolvedAudioUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(resolvedAudioUrl);
-      }
-    };
-  }, [resolvedAudioUrl]);
-
-  // Editor Playback & Inspector State
-  const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [isMuted, setIsMuted] = useState<boolean>(true);
+  // Editor Preferences & Inspector UI State
   const [showSubtitles, setShowSubtitles] = useState<boolean>(
-    activeProject.appPreferences.showSubtitles,
+    DEFAULT_APP_PREFERENCES.showSubtitles,
   );
   const [bloomEnabled, setBloomEnabled] = useState<boolean>(
-    activeProject.appPreferences.bloomEnabled,
+    DEFAULT_APP_PREFERENCES.bloomEnabled,
   );
   const [bloomStrength, setBloomStrength] = useState<number>(
-    activeProject.appPreferences.bloomStrength,
+    DEFAULT_APP_PREFERENCES.bloomStrength,
   );
   const [showSafeGuides, setShowSafeGuides] = useState<boolean>(
-    activeProject.appPreferences.showSafeGuides,
+    DEFAULT_APP_PREFERENCES.showSafeGuides,
   );
   const [subtitlePrefs, setSubtitlePrefs] = useState<SubtitlePreferences>(() =>
-    sanitizeSubtitlePreferences(activeProject.appPreferences.subtitleStyle),
-  );
-  const [directorOverrides, setDirectorOverrides] = useState<DirectorOverrides>(
-    activeProject.directorOverrides,
+    sanitizeSubtitlePreferences(DEFAULT_APP_PREFERENCES.subtitleStyle),
   );
   const [showBreakdown, setShowBreakdown] = useState<boolean>(false);
   const [directorMode, setDirectorMode] = useState<boolean>(false);
@@ -128,53 +105,102 @@ export default function App() {
   const [editableCatalog, setEditableCatalog] = useState<{ id: string; label: string }[]>([]);
   const [gizmoMode, setGizmoMode] = useState<'translate' | 'rotate' | 'scale'>('translate');
   const [freeOrbit, setFreeOrbit] = useState<boolean>(false);
+  const [showClippingDebug, setShowClippingDebug] = useState<boolean>(false);
+  const [showMotionOverlay, setShowMotionOverlay] = useState<boolean>(false);
+  const [clippingIssues, setClippingIssues] = useState<ClippingIssue[]>([]);
+  const [colliderCoverage, setColliderCoverage] = useState<ColliderCoverageSummary | null>(null);
+  const [inspectedQaPayload, setInspectedQaPayload] = useState<QaInspectOverlayPayload | null>(null);
+  const [orbitFocusPoint, setOrbitFocusPoint] = useState<[number, number, number] | null>(null);
+  const [animaticMode, setAnimaticMode] = useState<boolean>(false);
+  const [isSoftwareGl, setIsSoftwareGl] = useState<boolean>(false);
   const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
   const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
   const [justSavedHeader, setJustSavedHeader] = useState<boolean>(false);
-  const [lastSavedAt, setLastSavedAt] = useState<string | null>(activeProject.updatedAt);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const captureCameraRef = useRef<
+    (() => { pos: [number, number, number]; target: [number, number, number] } | null) | null
+  >(null);
+  const runQaSweepRef = useRef<
+    | ((
+        pacingProfileId: QaPacingProfileId,
+        signal: AbortSignal,
+        onProgress: (currentBeat: number, totalBeats: number, beatTitle: string) => void,
+      ) => Promise<EpisodeQaReport>)
+    | null
+  >(null);
 
-  const [currentTimeUi, setCurrentTimeUi] = useState<number>(0);
-  const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
+  const {
+    directorOverrides,
+    canUndo,
+    canRedo,
+    commitOverrides,
+    replaceOverrides,
+    undo,
+    redo,
+  } = useDirectorHistory(createEmptyOverrides(), view === 'editor');
+
+  const applyProjectPreferencesToUi = useCallback(
+    (proj: ShortProject) => {
+      replaceOverrides(proj.directorOverrides);
+      setShowSubtitles(proj.appPreferences.showSubtitles);
+      setBloomEnabled(proj.appPreferences.bloomEnabled);
+      setBloomStrength(proj.appPreferences.bloomStrength);
+      setShowSafeGuides(proj.appPreferences.showSafeGuides);
+      setSubtitlePrefs(sanitizeSubtitlePreferences(proj.appPreferences.subtitleStyle));
+      setLastSavedAt(proj.updatedAt);
+    },
+    [replaceOverrides],
+  );
+
+  const library = useProjectLibrary(applyProjectPreferencesToUi);
+  const {
+    projects,
+    setProjects,
+    activeProjectId,
+    setActiveProjectId,
+    activeProject,
+    resolvedAudioUrl,
+    importError,
+    updateActiveProject,
+    handleAdjustSceneBoundary,
+    handleCaptureThumbnail,
+    handleDuplicateProject,
+    handleDeleteProject,
+    handleResetBuiltinProject,
+    handleExportProjectJson,
+    handleImportProjectFile,
+    addCreatedProject,
+  } = library;
+
+  const playback = usePlaybackClock(activeProject, view === 'editor');
+  const {
+    audioRef,
+    sfxRef,
+    currentTimeRef,
+    isPlaying,
+    isMuted,
+    currentTimeUi,
+    setIsPlaying,
+    setIsMuted,
+    syncAudioToTime,
+    resetClock,
+    handleTogglePlay,
+    handleToggleMute,
+    handleRestart,
+    handleSeek,
+    pausePlayback,
+    handleAudioEnded,
+  } = playback;
+
+  const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() => ({
     sceneId: activeProject.scenes[0]?.id ?? 1,
     sceneTitle: activeProject.scenes[0]?.title ?? '',
     mathFormula: activeProject.scenes[0]?.mathFormula ?? '',
     eqReadout: 'P(0.35, 2.35, 5.40) · FOV 44.0° · Roll +0.0°',
     lightingLabel: activeProject.scenes[0]?.lightingLabel ?? '',
-  });
+  }));
 
-  // Load saved shorts from IndexedDB on startup
-  useEffect(() => {
-    let mounted = true;
-    initAndListProjects()
-      .then((list) => {
-        if (!mounted || list.length === 0) return;
-        setProjects(list);
-        const pen = list.find((p) => p.id === 'penicillin-1928') ?? list[0];
-        setActiveProjectId(pen.id);
-        setDirectorOverrides(pen.directorOverrides);
-        setShowSubtitles(pen.appPreferences.showSubtitles);
-        setBloomEnabled(pen.appPreferences.bloomEnabled);
-        setBloomStrength(pen.appPreferences.bloomStrength);
-        setShowSafeGuides(pen.appPreferences.showSafeGuides);
-        setSubtitlePrefs(sanitizeSubtitlePreferences(pen.appPreferences.subtitleStyle));
-        setLastSavedAt(pen.updatedAt);
-      })
-      .catch(() => {
-        // Fallback already seeded in state
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    sfxRef.current = new SfxEngine();
-    return () => {
-      sfxRef.current?.dispose();
-    };
-  }, []);
-
-  // Debounced persist of active editor overrides & preferences to IndexedDB
+  // Debounced persist of active editor overrides & preferences to IndexedDB (metadata-only when blob unchanged)
   useEffect(() => {
     if (view !== 'editor' || !activeProject) return;
     const prefs = {
@@ -212,199 +238,69 @@ export default function App() {
     view,
   ]);
 
-  const lastUiTimeRef = useRef<number>(-1);
-  const lastUiSceneIdRef = useRef<number>(-1);
-  const lastUiWordStartRef = useRef<number>(-1);
-
-  const findWordAtTime = useCallback(
-    (t: number) => {
-      for (let i = 0; i < activeProject.wordTimings.length; i++) {
-        const w = activeProject.wordTimings[i];
-        if (t >= w.start && t < w.end) return w;
-      }
-      return null;
-    },
-    [activeProject.wordTimings],
-  );
-
-  // Stop BGM immediately if paused, muted, or outside editor
-  useEffect(() => {
-    if (view !== 'editor' || !isPlaying || isMuted) {
-      sfxRef.current?.stopBgm();
-    }
-  }, [view, isPlaying, isMuted]);
-
-  // Master 60fps clock loop (active while inside Studio Editor)
-  useEffect(() => {
-    if (view !== 'editor') return;
-    let rafId = 0;
-    let lastNow = performance.now();
-
-    const tick = () => {
-      const now = performance.now();
-      const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
-      lastNow = now;
-
-      const audio = audioRef.current;
-      const totalDuration = activeProject.durationSec;
-      let nextTime = currentTimeRef.current;
-
-      if (isPlaying) {
-        if (audio && !isMuted && !audio.paused && !audio.ended) {
-          nextTime = audio.currentTime;
-        } else {
-          nextTime += dt;
-          if (nextTime >= totalDuration) {
-            nextTime = 0;
-            sfxRef.current?.reset();
-            if (audio && !isMuted) {
-              audio.currentTime = 0;
-              void audio.play().catch(() => {});
-            }
-          }
-        }
-        currentTimeRef.current = nextTime;
-        const activeScene = getBeatAtTime(activeProject.scenes, nextTime);
-        const activeWord = findWordAtTime(nextTime);
-        const lastSceneId = activeProject.scenes[activeProject.scenes.length - 1]?.id ?? -1;
-        sfxRef.current?.syncPlayback({
-          isPlaying,
-          isMuted,
-          currentTime: nextTime,
-          scene: activeScene,
-          bgmTrackId: activeProject.bgmTrackId ?? 'none',
-          bgmVolume: activeProject.bgmVolume ?? 0.28,
-          sfxVolume: activeProject.sfxVolume ?? 0.78,
-          isPenicillin: activeProject.stageTheme === 'penicillin_lab',
-          lastSceneId,
-        });
-
-        const wordStart = activeWord ? activeWord.start : -1;
-        const sceneChanged = activeScene.id !== lastUiSceneIdRef.current;
-        const wordChanged = wordStart !== lastUiWordStartRef.current;
-        const coarseDue =
-          Math.abs(nextTime - lastUiTimeRef.current) >= 0.1 ||
-          nextTime < lastUiTimeRef.current;
-
-        if (sceneChanged || wordChanged || coarseDue) {
-          lastUiSceneIdRef.current = activeScene.id;
-          lastUiWordStartRef.current = wordStart;
-          lastUiTimeRef.current = nextTime;
-          setCurrentTimeUi(nextTime);
-        }
-      }
-
-      rafId = requestAnimationFrame(tick);
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [
-    view,
-    isPlaying,
-    isMuted,
-    activeProject.durationSec,
-    activeProject.scenes,
-    activeProject.bgmTrackId,
-    activeProject.bgmVolume,
-    activeProject.sfxVolume,
-    activeProject.stageTheme,
-    findWordAtTime,
-  ]);
-
-  const syncAudioToTime = useCallback(
-    async (timeSec: number, shouldPlay: boolean, muted: boolean) => {
-      const audio = audioRef.current;
-      if (!audio) return;
-      audio.muted = muted;
-      if (Math.abs(audio.currentTime - timeSec) > 0.08) {
-        audio.currentTime = timeSec;
-      }
-      if (shouldPlay && !muted) {
-        try {
-          await audio.play();
-        } catch {
-          // Browser autoplay policy fallback
-        }
-      } else {
-        audio.pause();
-      }
-    },
-    [],
-  );
-
   const openProjectInEditor = useCallback(
-    (proj: ShortProject, autoplay = true) => {
+    (proj: ShortProject, autoplay = true, mutedOverride?: boolean) => {
       setActiveProjectId(proj.id);
-      setDirectorOverrides(proj.directorOverrides);
-      setShowSubtitles(proj.appPreferences.showSubtitles);
-      setBloomEnabled(proj.appPreferences.bloomEnabled);
-      setBloomStrength(proj.appPreferences.bloomStrength);
-      setShowSafeGuides(proj.appPreferences.showSafeGuides);
-      setSubtitlePrefs(sanitizeSubtitlePreferences(proj.appPreferences.subtitleStyle));
-      setLastSavedAt(proj.updatedAt);
+      applyProjectPreferencesToUi(proj);
       setDirectorMode(false);
       setShowBreakdown(false);
       setFreeOrbit(false);
+      setShowClippingDebug(false);
+      setClippingIssues([]);
+      setAnimaticMode(false);
       setSelectedObjectId('scientist');
-      currentTimeRef.current = 0;
-      setCurrentTimeUi(0);
-      lastUiSceneIdRef.current = -1;
-      lastUiWordStartRef.current = -1;
-      sfxRef.current?.reset();
-      setIsPlaying(autoplay);
       setView('editor');
-      window.setTimeout(() => {
-        void syncAudioToTime(0, autoplay, isMuted);
-      }, 60);
+      resetClock(autoplay, mutedOverride);
     },
-    [isMuted, syncAudioToTime],
+    [applyProjectPreferencesToUi, resetClock, setActiveProjectId],
   );
 
   const handleBackToGallery = useCallback(() => {
     setIsPlaying(false);
     void syncAudioToTime(currentTimeRef.current, false, true);
     setView('gallery');
-  }, [syncAudioToTime]);
+  }, [currentTimeRef, setIsPlaying, syncAudioToTime]);
 
-  const handleTogglePlay = useCallback(() => {
-    setIsPlaying((prev) => {
-      const next = !prev;
-      void syncAudioToTime(currentTimeRef.current, next, isMuted);
-      return next;
-    });
-  }, [isMuted, syncAudioToTime]);
+  const handleOpenStickmanLab = useCallback(() => {
+    setIsPlaying(false);
+    void syncAudioToTime(currentTimeRef.current, false, true);
+    setView('stickman_lab');
+  }, [currentTimeRef, setIsPlaying, syncAudioToTime]);
 
-  const handleToggleMute = useCallback(() => {
-    setIsMuted((prev) => {
-      const nextMuted = !prev;
-      if (!nextMuted && !isPlaying) {
-        setIsPlaying(true);
-        void syncAudioToTime(currentTimeRef.current, true, false);
-      } else {
-        void syncAudioToTime(currentTimeRef.current, isPlaying, nextMuted);
-      }
-      return nextMuted;
-    });
-  }, [isPlaying, syncAudioToTime]);
-
-  const handleRestart = useCallback(() => {
-    currentTimeRef.current = 0;
-    setCurrentTimeUi(0);
-    sfxRef.current?.reset();
-    setIsPlaying(true);
-    void syncAudioToTime(0, true, isMuted);
-  }, [isMuted, syncAudioToTime]);
-
-  const handleSeek = useCallback(
-    (timeSec: number) => {
-      const clamped = Math.max(0, Math.min(activeProject.durationSec - 0.05, timeSec));
-      currentTimeRef.current = clamped;
-      setCurrentTimeUi(clamped);
-      sfxRef.current?.reset();
-      void syncAudioToTime(clamped, isPlaying, isMuted);
+  const handleUpdateStickmanStyle = useCallback(
+    (nextStyle: StickmanStyleConfig) => {
+      commitOverrides(
+        (prev) => ({
+          ...prev,
+          stickmanStyle: sanitizeStickmanStyleConfig(nextStyle),
+        }),
+        'stickmanStyle',
+      );
     },
-    [activeProject.durationSec, isPlaying, isMuted, syncAudioToTime],
+    [commitOverrides],
+  );
+
+  const handleApplyStyleFromLab = useCallback(
+    (nextStyle: StickmanStyleConfig) => {
+      const cleanStyle = sanitizeStickmanStyleConfig(nextStyle);
+      const nextOverrides = {
+        ...activeProject.directorOverrides,
+        ...directorOverrides,
+        stickmanStyle: cleanStyle,
+      };
+      replaceOverrides(nextOverrides);
+      const updatedProj: ShortProject = {
+        ...activeProject,
+        directorOverrides: nextOverrides,
+      };
+      void saveProject(updatedProj).then((saved) => {
+        setProjects((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+      });
+      setDirectorMode(true);
+      setShowBreakdown(false);
+      setView('editor');
+    },
+    [activeProject, directorOverrides, replaceOverrides, setProjects],
   );
 
   const handleStageTap = useCallback(() => {
@@ -416,21 +312,31 @@ export default function App() {
     } else {
       handleTogglePlay();
     }
-  }, [directorMode, handleTogglePlay, isMuted, syncAudioToTime]);
+  }, [
+    currentTimeRef,
+    directorMode,
+    handleTogglePlay,
+    isMuted,
+    setIsMuted,
+    setIsPlaying,
+    syncAudioToTime,
+  ]);
 
   const handleToggleDirectorMode = useCallback(() => {
     setDirectorMode((prev) => {
       const next = !prev;
       if (next) {
         setShowBreakdown(false);
-        setIsPlaying(false);
-        void syncAudioToTime(currentTimeRef.current, false, isMuted);
+        pausePlayback();
       } else {
         setFreeOrbit(false);
+        setShowClippingDebug(false);
+        setClippingIssues([]);
+        setAnimaticMode(false);
       }
       return next;
     });
-  }, [isMuted, syncAudioToTime]);
+  }, [pausePlayback]);
 
   const handleToggleBreakdown = useCallback(() => {
     setShowBreakdown((prev) => {
@@ -438,6 +344,8 @@ export default function App() {
       if (next) {
         setDirectorMode(false);
         setFreeOrbit(false);
+        setShowClippingDebug(false);
+        setClippingIssues([]);
       }
       return next;
     });
@@ -445,23 +353,26 @@ export default function App() {
 
   const handleUpdateObjectOverride = useCallback(
     (sceneId: number, objId: EditableObjectId, next: ObjectTransformOverride) => {
-      setDirectorOverrides((prev) => ({
-        ...prev,
-        objects: {
-          ...prev.objects,
-          [sceneId]: {
-            ...(prev.objects[sceneId] ?? {}),
-            [objId]: next,
+      commitOverrides(
+        (prev) => ({
+          ...prev,
+          objects: {
+            ...prev.objects,
+            [sceneId]: {
+              ...(prev.objects[sceneId] ?? {}),
+              [objId]: next,
+            },
           },
-        },
-      }));
+        }),
+        `obj:${sceneId}:${objId}`,
+      );
     },
-    [],
+    [commitOverrides],
   );
 
   const handleApplyObjectToAllScenes = useCallback(
     (objId: EditableObjectId, next: ObjectTransformOverride) => {
-      setDirectorOverrides((prev) => {
+      commitOverrides((prev) => {
         const nextObjects = { ...prev.objects };
         for (const sc of activeProject.scenes) {
           nextObjects[sc.id] = {
@@ -475,139 +386,391 @@ export default function App() {
         };
       });
     },
-    [activeProject.scenes],
+    [activeProject.scenes, commitOverrides],
   );
 
   const handleUpdateCameraOverride = useCallback(
     (sceneId: number, next: CameraSceneOverride) => {
-      setDirectorOverrides((prev) => ({
-        ...prev,
-        cameras: {
-          ...prev.cameras,
-          [sceneId]: next,
-        },
-      }));
+      commitOverrides(
+        (prev) => ({
+          ...prev,
+          cameras: {
+            ...prev.cameras,
+            [sceneId]: next,
+          },
+        }),
+        `cam:${sceneId}`,
+      );
     },
-    [],
+    [commitOverrides],
   );
 
   const handleUpdateLightingOverride = useCallback(
     (sceneId: number, next: LightingSceneOverride) => {
-      setDirectorOverrides((prev) => ({
-        ...prev,
-        lights: {
-          ...prev.lights,
-          [sceneId]: next,
-        },
-      }));
-    },
-    [],
-  );
-
-  const handleResetScene = useCallback((sceneId: number) => {
-    setDirectorOverrides((prev) => {
-      const nextObjects = { ...prev.objects };
-      const nextCameras = { ...prev.cameras };
-      const nextLights = { ...prev.lights };
-      delete nextObjects[sceneId];
-      delete nextCameras[sceneId];
-      delete nextLights[sceneId];
-      return {
-        objects: nextObjects,
-        cameras: nextCameras,
-        lights: nextLights,
-      };
-    });
-  }, []);
-
-  const handleResetAll = useCallback(() => {
-    setDirectorOverrides(createEmptyOverrides());
-  }, []);
-
-  const updateActiveProjectAudio = useCallback(
-    (updater: (prev: ShortProject) => ShortProject) => {
-      setProjects((prevList) =>
-        prevList.map((p) => {
-          if (p.id !== activeProject.id) return p;
-          const next = updater(p);
-          void saveProject(next);
-          return next;
+      commitOverrides(
+        (prev) => ({
+          ...prev,
+          lights: {
+            ...prev.lights,
+            [sceneId]: next,
+          },
         }),
+        `light:${sceneId}`,
       );
     },
-    [activeProject.id],
+    [commitOverrides],
+  );
+
+  const handleApplyLightingToAllScenes = useCallback(
+    (next: LightingSceneOverride) => {
+      commitOverrides((prev) => {
+        const nextLights = { ...prev.lights };
+        for (const sc of activeProject.scenes) {
+          nextLights[sc.id] = next;
+        }
+        return {
+          ...prev,
+          lights: nextLights,
+        };
+      });
+    },
+    [activeProject.scenes, commitOverrides],
+  );
+
+  const handleCaptureCameraKeyframe = useCallback(
+    (sceneId: number, slot: 'start' | 'end') => {
+      const snap = captureCameraRef.current?.();
+      if (!snap) return;
+      commitOverrides((prev) => {
+        const cur = getCameraOverride(prev, sceneId);
+        const next: CameraSceneOverride = {
+          ...cur,
+          keyframeMode: 'absolute',
+          ...(slot === 'start'
+            ? { absStartPos: snap.pos, absStartTarget: snap.target }
+            : { absEndPos: snap.pos, absEndTarget: snap.target }),
+        };
+        return {
+          ...prev,
+          cameras: {
+            ...prev.cameras,
+            [sceneId]: next,
+          },
+        };
+      });
+    },
+    [commitOverrides],
+  );
+
+  const handleUpdateCharacterOverride = useCallback(
+    (sceneId: number, objId: EditableObjectId, next: CharacterAnimOverride) => {
+      commitOverrides(
+        (prev) => ({
+          ...prev,
+          characters: {
+            ...(prev.characters ?? {}),
+            [sceneId]: {
+              ...(prev.characters?.[sceneId] ?? {}),
+              [objId]: next,
+            },
+          },
+        }),
+        `char:${sceneId}:${objId}`,
+      );
+    },
+    [commitOverrides],
+  );
+
+  const handleApplyCharacterToAllScenes = useCallback(
+    (objId: EditableObjectId, next: CharacterAnimOverride) => {
+      commitOverrides((prev) => {
+        const nextCharacters = { ...(prev.characters ?? {}) };
+        for (const sc of activeProject.scenes) {
+          nextCharacters[sc.id] = {
+            ...(nextCharacters[sc.id] ?? {}),
+            [objId]: next,
+          };
+        }
+        return {
+          ...prev,
+          characters: nextCharacters,
+        };
+      });
+    },
+    [activeProject.scenes, commitOverrides],
+  );
+
+  const handleAddCustomBlock = useCallback(
+    (kind: CustomBlockKind, sceneId: number) => {
+      const defaults: Record<
+        CustomBlockKind,
+        { name: string; size: [number, number, number]; color: string; accent: string }
+      > = {
+        building: { name: 'Building', size: [2.2, 4.6, 2.2], color: '#64748b', accent: '#fde047' },
+        wall: { name: 'Wall', size: [3.2, 2.6, 0.35], color: '#cbd5e1', accent: '#475569' },
+        pillar: { name: 'Pillar', size: [0.65, 3.0, 0.65], color: '#e2e8f0', accent: '#94a3b8' },
+        platform: { name: 'Platform', size: [3.0, 0.45, 2.4], color: '#475569', accent: '#38bdf8' },
+        box: { name: 'Crate', size: [1.1, 1.1, 1.1], color: '#d97706', accent: '#78350f' },
+        sphere: { name: 'Orb', size: [1.2, 1.2, 1.2], color: '#38bdf8', accent: '#f472b6' },
+        tree: { name: 'Tree', size: [1.5, 3.0, 1.5], color: '#22c55e', accent: '#78350f' },
+        desk: { name: 'Desk', size: [1.4, 0.8, 0.8], color: '#b45309', accent: '#334155' },
+        stickman: { name: 'Extra Stickman', size: [0.75, 1.62, 0.75], color: '#38bdf8', accent: '#334155' },
+      };
+      const cfg = defaults[kind];
+      const newId = `custom_${Date.now().toString(36).slice(-4)}_${Math.floor(Math.random() * 90 + 10)}`;
+      commitOverrides((prev) => {
+        const list = prev.customBlocks ?? [];
+        const offset = (list.length % 5) * 0.55 - 1.1;
+        const item: CustomBlockItem = {
+          id: newId,
+          name: `${cfg.name} ${list.length + 1}`,
+          kind,
+          position: [Number(offset.toFixed(2)), 0, -1.6],
+          rotY: 0,
+          size: [...cfg.size],
+          color: cfg.color,
+          accentColor: cfg.accent,
+          sceneScope: sceneId,
+          stickmanAnim: kind === 'stickman' ? 'dance_ragdoll' : undefined,
+        };
+        return {
+          ...prev,
+          customBlocks: [...list, item],
+        };
+      });
+      setSelectedObjectId(newId);
+    },
+    [commitOverrides],
+  );
+
+  const handleUpdateCustomBlock = useCallback(
+    (id: string, next: CustomBlockItem) => {
+      commitOverrides(
+        (prev) => ({
+          ...prev,
+          customBlocks: (prev.customBlocks ?? []).map((b) => (b.id === id ? next : b)),
+        }),
+        `block:${id}`,
+      );
+    },
+    [commitOverrides],
+  );
+
+  const handleDeleteCustomBlock = useCallback(
+    (id: string) => {
+      commitOverrides((prev) => ({
+        ...prev,
+        customBlocks: (prev.customBlocks ?? []).filter((b) => b.id !== id),
+      }));
+      setSelectedObjectId((sel) => (sel === id ? null : sel));
+    },
+    [commitOverrides],
+  );
+
+  const handleDuplicateCustomBlock = useCallback(
+    (id: string) => {
+      const newId = `custom_${Date.now().toString(36).slice(-4)}_${Math.floor(Math.random() * 90 + 10)}`;
+      commitOverrides((prev) => {
+        const list = prev.customBlocks ?? [];
+        const src = list.find((b) => b.id === id);
+        if (!src) return prev;
+        const copy: CustomBlockItem = {
+          ...src,
+          id: newId,
+          name: `${src.name} Copy`,
+          position: [
+            Number((src.position[0] + 0.8).toFixed(2)),
+            src.position[1],
+            src.position[2],
+          ],
+          size: [...src.size],
+        };
+        return {
+          ...prev,
+          customBlocks: [...list, copy],
+        };
+      });
+      setSelectedObjectId(newId);
+    },
+    [commitOverrides],
+  );
+
+  const handleResetScene = useCallback(
+    (sceneId: number) => {
+      commitOverrides((prev) => {
+        const nextObjects = { ...prev.objects };
+        const nextCameras = { ...prev.cameras };
+        const nextLights = { ...prev.lights };
+        const nextChars = { ...(prev.characters ?? {}) };
+        delete nextObjects[sceneId];
+        delete nextCameras[sceneId];
+        delete nextLights[sceneId];
+        delete nextChars[sceneId];
+        return {
+          ...prev,
+          objects: nextObjects,
+          cameras: nextCameras,
+          lights: nextLights,
+          characters: nextChars,
+        };
+      });
+    },
+    [commitOverrides],
+  );
+
+  const handleResetAll = useCallback(() => {
+    commitOverrides(createEmptyOverrides());
+  }, [commitOverrides]);
+
+  const handleUpdateLookdev = useCallback(
+    (next: LookdevConfig) => {
+      commitOverrides(
+        (prev) => ({
+          ...prev,
+          lookdev: sanitizeLookdevConfig(next),
+        }),
+        'lookdev',
+      );
+    },
+    [commitOverrides],
+  );
+
+  const handleToggleQaIgnorePair = useCallback(
+    (pairId: string) => {
+      commitOverrides((prev) => {
+        const cur = prev.qaIgnoredPairs ?? [];
+        const next = cur.includes(pairId)
+          ? cur.filter((id) => id !== pairId)
+          : [...cur, pairId];
+        return { ...prev, qaIgnoredPairs: next };
+      });
+    },
+    [commitOverrides],
+  );
+
+  const handleChangeQaPacingProfile = useCallback(
+    (profileId: QaPacingProfileId) => {
+      commitOverrides((prev) => ({
+        ...prev,
+        qaPacingProfile: profileId,
+      }));
+    },
+    [commitOverrides],
+  );
+
+  const handleRunQaSweep = useCallback(
+    async (
+      pacingProfileId: QaPacingProfileId,
+      signal: AbortSignal,
+      onProgress: (currentBeat: number, totalBeats: number, beatTitle: string) => void,
+    ): Promise<EpisodeQaReport> => {
+      pausePlayback();
+      const runner = runQaSweepRef.current;
+      if (!runner) {
+        throw new Error('3D viewport stage is not ready yet.');
+      }
+      return runner(pacingProfileId, signal, onProgress);
+    },
+    [pausePlayback],
+  );
+
+  const handleInspectQaIssue = useCallback(
+    (issue: QaCheckIssue, opts?: { orbitAtFocus?: boolean }) => {
+      pausePlayback();
+      setDirectorMode(true);
+      setInspectedQaPayload(issue.inspectPayload ?? null);
+      if (issue.editableId) {
+        setSelectedObjectId(issue.editableId as EditableObjectId);
+      }
+      if (opts?.orbitAtFocus && issue.inspectPayload?.focusPoint) {
+        setFreeOrbit(true);
+        setOrbitFocusPoint([...issue.inspectPayload.focusPoint]);
+      }
+    },
+    [pausePlayback],
+  );
+
+  const handleClearQaInspect = useCallback(() => {
+    setInspectedQaPayload(null);
+    setOrbitFocusPoint(null);
+  }, []);
+
+  const handleCreateBlueprintProject = useCallback(
+    (project: ShortProject) => {
+      void saveProject(project).then((saved) => {
+        addCreatedProject(saved);
+        openProjectInEditor(saved, false);
+        setDirectorMode(true);
+      });
+    },
+    [addCreatedProject, openProjectInEditor],
   );
 
   const handleChangeBgmTrack = useCallback(
     (bgmTrackId: BgmPresetId) => {
-      updateActiveProjectAudio((p) => ({ ...p, bgmTrackId }));
+      updateActiveProject((p) => ({ ...p, bgmTrackId }));
     },
-    [updateActiveProjectAudio],
+    [updateActiveProject],
   );
 
   const handleChangeBgmVolume = useCallback(
     (bgmVolume: number) => {
-      updateActiveProjectAudio((p) => ({ ...p, bgmVolume }));
+      updateActiveProject((p) => ({ ...p, bgmVolume }));
     },
-    [updateActiveProjectAudio],
+    [updateActiveProject],
   );
 
   const handleChangeSfxVolume = useCallback(
     (sfxVolume: number) => {
-      updateActiveProjectAudio((p) => ({ ...p, sfxVolume }));
+      updateActiveProject((p) => ({ ...p, sfxVolume }));
     },
-    [updateActiveProjectAudio],
+    [updateActiveProject],
   );
 
   const handleChangeSceneSfx = useCallback(
     (sceneId: number, sfxId: SfxPresetId) => {
-      updateActiveProjectAudio((p) => ({
+      updateActiveProject((p) => ({
         ...p,
         scenes: p.scenes.map((sc) => (sc.id === sceneId ? { ...sc, sfxId } : sc)),
       }));
     },
-    [updateActiveProjectAudio],
+    [updateActiveProject],
   );
 
   const handleChangeSceneImpactSfx = useCallback(
     (sceneId: number, impactSfxId: SfxPresetId) => {
-      updateActiveProjectAudio((p) => ({
+      updateActiveProject((p) => ({
         ...p,
         scenes: p.scenes.map((sc) => (sc.id === sceneId ? { ...sc, impactSfxId } : sc)),
       }));
     },
-    [updateActiveProjectAudio],
+    [updateActiveProject],
   );
 
   const handlePreviewSfx = useCallback(
     (sfxId: SfxPresetId) => {
       sfxRef.current?.triggerSfx(sfxId, activeProject.sfxVolume ?? 0.78);
     },
-    [activeProject.sfxVolume],
+    [activeProject.sfxVolume, sfxRef],
   );
 
   const handleChangeRigVersion = useCallback(
     (rigVersion: 'v1' | 'v2') => {
-      updateActiveProjectAudio((p) => ({ ...p, rigVersion }));
+      updateActiveProject((p) => ({ ...p, rigVersion }));
     },
-    [updateActiveProjectAudio],
+    [updateActiveProject],
   );
 
   const handleAddPropAsset = useCallback(
     (propId: PropAssetId) => {
       const nextIdx = activeProject.propIds.length + 1;
-      setProjects((prevList) =>
-        prevList.map((p) => {
-          if (p.id !== activeProject.id) return p;
-          const nextProps = [...p.propIds, propId];
-          const next = { ...p, propIds: nextProps };
-          void saveProject(next);
-          return next;
-        }),
-      );
+      updateActiveProject((p) => ({
+        ...p,
+        propIds: [...p.propIds, propId],
+      }));
       setSelectedObjectId(`prop_${nextIdx}`);
     },
-    [activeProject.id, activeProject.propIds.length],
+    [activeProject.propIds.length, updateActiveProject],
   );
 
   const handleRemovePropAsset = useCallback(
@@ -617,17 +780,13 @@ export default function App() {
       if (!Number.isInteger(idx) || idx < 1) return;
 
       const shiftedOverrides = removeAndShiftPropOverrides(directorOverrides, idx);
-      setDirectorOverrides(shiftedOverrides);
+      commitOverrides(shiftedOverrides);
 
-      setProjects((prevList) =>
-        prevList.map((p) => {
-          if (p.id !== activeProject.id) return p;
-          const nextProps = p.propIds.filter((_, i) => i !== idx - 1);
-          const next = { ...p, propIds: nextProps, directorOverrides: shiftedOverrides };
-          void saveProject(next);
-          return next;
-        }),
-      );
+      updateActiveProject((p) => ({
+        ...p,
+        propIds: p.propIds.filter((_, i) => i !== idx - 1),
+        directorOverrides: shiftedOverrides,
+      }));
       setSelectedObjectId((prevSel) => {
         if (!prevSel) return null;
         if (prevSel === objectId) return null;
@@ -640,7 +799,7 @@ export default function App() {
         return prevSel;
       });
     },
-    [activeProject.id, directorOverrides],
+    [commitOverrides, directorOverrides, updateActiveProject],
   );
 
   const handleSaveSettings = useCallback(async () => {
@@ -668,6 +827,7 @@ export default function App() {
     bloomEnabled,
     bloomStrength,
     directorOverrides,
+    setProjects,
     showSafeGuides,
     showSubtitles,
     subtitlePrefs,
@@ -676,13 +836,8 @@ export default function App() {
   const handleRestoreCheckpoint = useCallback(async () => {
     const savedProj = projects.find((p) => p.id === activeProject.id);
     if (!savedProj) return;
-    setDirectorOverrides(savedProj.directorOverrides);
-    setShowSubtitles(savedProj.appPreferences.showSubtitles);
-    setBloomEnabled(savedProj.appPreferences.bloomEnabled);
-    setBloomStrength(savedProj.appPreferences.bloomStrength);
-    setShowSafeGuides(savedProj.appPreferences.showSafeGuides);
-    setSubtitlePrefs(sanitizeSubtitlePreferences(savedProj.appPreferences.subtitleStyle));
-  }, [activeProject.id, projects]);
+    applyProjectPreferencesToUi(savedProj);
+  }, [activeProject.id, applyProjectPreferencesToUi, projects]);
 
   const handleExportSettingsFile = useCallback(() => {
     const bundle = {
@@ -716,113 +871,46 @@ export default function App() {
     subtitlePrefs,
   ]);
 
-  const handleImportSettingsFile = useCallback(async (file: File) => {
-    try {
-      const text = await file.text();
-      const parsed = parseSettingsBundleJson(text);
-      if (!parsed) return;
-      setDirectorOverrides(parsed.overrides);
-      setShowSubtitles(parsed.preferences.showSubtitles);
-      setBloomEnabled(parsed.preferences.bloomEnabled);
-      setBloomStrength(parsed.preferences.bloomStrength);
-      setShowSafeGuides(parsed.preferences.showSafeGuides);
-      setSubtitlePrefs(sanitizeSubtitlePreferences(parsed.preferences.subtitleStyle));
-    } catch {
-      // Ignore malformed preset file
-    }
-  }, []);
-
-  const handleOpenExportMp4 = useCallback(() => {
-    setIsPlaying(false);
-    void syncAudioToTime(currentTimeRef.current, false, isMuted);
-    setExportModalOpen(true);
-  }, [isMuted, syncAudioToTime]);
-
-  const handleCaptureThumbnail = useCallback(async (projectId: string, dataUrl: string) => {
-    setProjects((prev) => {
-      const target = prev.find((p) => p.id === projectId);
-      if (!target || target.thumbnailDataUrl) return prev;
-      const updated = { ...target, thumbnailDataUrl: dataUrl };
-      void saveProject(updated);
-      return prev.map((p) => (p.id === projectId ? updated : p));
-    });
-  }, []);
-
-  // Gallery & Library Handlers
-  const handleDuplicateProject = useCallback(async (id: string) => {
-    const copy = await duplicateProject(id);
-    if (copy) {
-      setProjects((prev) => [prev[0], copy, ...prev.slice(1)]);
-    }
-  }, []);
-
-  const handleDeleteProject = useCallback(
-    async (id: string) => {
-      await deleteProject(id);
-      setProjects((prev) => prev.filter((p) => p.id !== id));
-      if (activeProjectId === id) {
-        setActiveProjectId('penicillin-1928');
-      }
-    },
-    [activeProjectId],
-  );
-
-  const handleResetBuiltinProject = useCallback(async () => {
-    const fresh = await resetPenicillinProject();
-    setProjects((prev) => prev.map((p) => (p.id === fresh.id ? fresh : p)));
-    if (activeProjectId === fresh.id) {
-      setDirectorOverrides(fresh.directorOverrides);
-      setShowSubtitles(fresh.appPreferences.showSubtitles);
-      setBloomEnabled(fresh.appPreferences.bloomEnabled);
-      setBloomStrength(fresh.appPreferences.bloomStrength);
-      setShowSafeGuides(fresh.appPreferences.showSafeGuides);
-      setSubtitlePrefs(sanitizeSubtitlePreferences(fresh.appPreferences.subtitleStyle));
-    }
-  }, [activeProjectId]);
-
-  const handleExportProjectJson = useCallback(async (proj: ShortProject) => {
-    const json = await serializeProjectBundle(proj);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${proj.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'short'}.shorts.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  }, []);
-
-  const handleImportProjectFile = useCallback(
+  const handleImportSettingsFile = useCallback(
     async (file: File) => {
-      setImportError(null);
       try {
         const text = await file.text();
-        const imported = parseImportedProjectBundle(text);
-        if (!imported) {
-          setImportError('Unrecognized project JSON format.');
-          return;
-        }
-        const saved = await saveProject(imported);
-        setProjects((prev) => [prev[0], saved, ...prev.slice(1)]);
-        openProjectInEditor(saved, false);
+        const parsed = parseSettingsBundleJson(text);
+        if (!parsed) return;
+        commitOverrides(parsed.overrides);
+        setShowSubtitles(parsed.preferences.showSubtitles);
+        setBloomEnabled(parsed.preferences.bloomEnabled);
+        setBloomStrength(parsed.preferences.bloomStrength);
+        setShowSafeGuides(parsed.preferences.showSafeGuides);
+        setSubtitlePrefs(sanitizeSubtitlePreferences(parsed.preferences.subtitleStyle));
       } catch {
-        setImportError('Failed to import project file.');
+        // Ignore malformed preset file
       }
     },
-    [openProjectInEditor],
+    [commitOverrides],
   );
+
+  const handleOpenExportMp4 = useCallback(() => {
+    pausePlayback();
+    setExportModalOpen(true);
+  }, [pausePlayback]);
+
+  const handleResetBuiltinAndSync = useCallback(async () => {
+    const fresh = await handleResetBuiltinProject();
+    if (activeProjectId === fresh.id) {
+      applyProjectPreferencesToUi(fresh);
+    }
+  }, [activeProjectId, applyProjectPreferencesToUi, handleResetBuiltinProject]);
 
   const handleProjectCreated = useCallback(
     async (newProj: ShortProject) => {
-      const saved = await saveProject(newProj);
-      setProjects((prev) => [prev[0], saved, ...prev.slice(1)]);
+      const saved = await addCreatedProject(newProj);
       setNewShortOpen(false);
       setNewShortPrefill(null);
       setIsMuted(false);
-      openProjectInEditor(saved, true);
+      openProjectInEditor(saved, true, false);
     },
-    [openProjectInEditor],
+    [addCreatedProject, openProjectInEditor, setIsMuted],
   );
 
   const handleUseAsset = useCallback((asset: AssetCatalogEntry) => {
@@ -847,10 +935,8 @@ export default function App() {
     setNewShortOpen(true);
   }, []);
 
-  const currentScene = getBeatAtTime(activeProject.scenes, currentTimeUi);
-  const progressPct = Math.min(100, (currentTimeUi / Math.max(0.1, activeProject.durationSec)) * 100);
+  const currentScene = findBeatBinary(activeProject.scenes, currentTimeUi);
 
-  // Merge runtime overrides into project snapshot passed to ShortStage & ExportMp4Modal
   const liveEditorProject = useMemo<ShortProject>(
     () => ({
       ...activeProject,
@@ -874,25 +960,106 @@ export default function App() {
     ],
   );
 
+  const sceneDurationSec = Math.max(0.05, currentScene.end - currentScene.start);
+  const currentSceneU = Math.max(
+    0,
+    Math.min(1, (currentTimeUi - currentScene.start) / sceneDurationSec),
+  );
+
+  const directorPanelProps = {
+    projectId: activeProject.id,
+    colliderCoverage,
+    sceneId: currentScene.id,
+    sceneTitle: currentScene.title,
+    sceneU: currentSceneU,
+    sceneStartSec: currentScene.start,
+    sceneDurationSec,
+    sceneCount: activeProject.scenes.length,
+    objectEntries: editableCatalog,
+    overrides: directorOverrides,
+    selectedObjectId,
+    gizmoMode,
+    freeOrbit,
+    showSafeGuides,
+    showClippingDebug,
+    showMotionOverlay,
+    clippingIssues,
+    onSelectObject: setSelectedObjectId,
+    onChangeGizmoMode: setGizmoMode,
+    onToggleFreeOrbit: () => setFreeOrbit((v) => !v),
+    onToggleSafeGuides: () => setShowSafeGuides((v) => !v),
+    onToggleClippingDebug: () => setShowClippingDebug((v) => !v),
+    onToggleMotionOverlay: () => setShowMotionOverlay((v) => !v),
+    onUpdateObjectOverride: handleUpdateObjectOverride,
+    onApplyObjectToAllScenes: handleApplyObjectToAllScenes,
+    onUpdateCameraOverride: handleUpdateCameraOverride,
+    onCaptureCameraKeyframe: handleCaptureCameraKeyframe,
+    onUpdateCharacterOverride: handleUpdateCharacterOverride,
+    onApplyCharacterToAllScenes: handleApplyCharacterToAllScenes,
+    onAddCustomBlock: handleAddCustomBlock,
+    onUpdateCustomBlock: handleUpdateCustomBlock,
+    onDeleteCustomBlock: handleDeleteCustomBlock,
+    onDuplicateCustomBlock: handleDuplicateCustomBlock,
+    onUpdateLightingOverride: handleUpdateLightingOverride,
+    onApplyLightingToAllScenes: handleApplyLightingToAllScenes,
+    onSaveSettings: handleSaveSettings,
+    onRestoreCheckpoint: handleRestoreCheckpoint,
+    hasSavedCheckpoint: Boolean(lastSavedAt),
+    lastSavedAt,
+    onExportSettingsFile: handleExportSettingsFile,
+    onImportSettingsFile: handleImportSettingsFile,
+    bloomEnabled,
+    bloomStrength,
+    onToggleBloom: () => setBloomEnabled((v) => !v),
+    onChangeBloomStrength: setBloomStrength,
+    bgmTrackId: activeProject.bgmTrackId ?? 'none',
+    bgmVolume: activeProject.bgmVolume ?? 0.28,
+    sfxVolume: activeProject.sfxVolume ?? 0.78,
+    sceneSfxId: currentScene.sfxId ?? 'none',
+    sceneImpactSfxId: currentScene.impactSfxId ?? 'none',
+    hasSceneImpact: currentScene.impactAt !== undefined,
+    onChangeBgmTrack: handleChangeBgmTrack,
+    onChangeBgmVolume: handleChangeBgmVolume,
+    onChangeSfxVolume: handleChangeSfxVolume,
+    onChangeSceneSfx: handleChangeSceneSfx,
+    onChangeSceneImpactSfx: handleChangeSceneImpactSfx,
+    onPreviewSfx: handlePreviewSfx,
+    showSubtitles,
+    onToggleSubtitles: () => setShowSubtitles((v) => !v),
+    subtitlePrefs,
+    onUpdateSubtitlePrefs: setSubtitlePrefs,
+    rigVersion: activeProject.rigVersion ?? 'v2',
+    onChangeRigVersion: handleChangeRigVersion,
+    onAddPropAsset: handleAddPropAsset,
+    onRemovePropAsset: handleRemovePropAsset,
+    onUpdateStickmanStyle: handleUpdateStickmanStyle,
+    onOpenStickmanLab: handleOpenStickmanLab,
+    animaticMode,
+    isSoftwareGl,
+    onToggleAnimaticMode: () => setAnimaticMode((v) => !v),
+    onUpdateLookdev: handleUpdateLookdev,
+    onToggleQaIgnorePair: handleToggleQaIgnorePair,
+    onChangeQaPacingProfile: handleChangeQaPacingProfile,
+    onSeekToTime: handleSeek,
+    onInspectQaIssue: handleInspectQaIssue,
+    onClearQaInspect: handleClearQaInspect,
+    onRunQaSweep: handleRunQaSweep,
+    onCreateBlueprintProject: handleCreateBlueprintProject,
+    onResetScene: handleResetScene,
+    onResetAll: handleResetAll,
+  };
+
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#0b0d12] text-zinc-100">
       <audio
         ref={audioRef}
         src={resolvedAudioUrl}
         preload="auto"
-        onEnded={() => {
-          currentTimeRef.current = 0;
-          setCurrentTimeUi(0);
-          sfxRef.current?.reset();
-          if (audioRef.current && !isMuted && isPlaying && view === 'editor') {
-            audioRef.current.currentTime = 0;
-            void audioRef.current.play().catch(() => {});
-          }
-        }}
+        onEnded={handleAudioEnded}
       />
 
       {/* Clean 3-Zone Top Header */}
-      <header className="z-20 flex w-full shrink-0 items-center justify-between gap-6 border-b border-zinc-800/90 bg-[#0d1018] px-5 py-3">
+      <header className="z-20 flex w-full shrink-0 items-center justify-between gap-4 border-b border-zinc-800/90 bg-[#0d1018] px-5 py-3">
         {/* Zone 1: Brand / Editor Breadcrumb */}
         <div className="flex items-center gap-3 min-w-0">
           {view === 'editor' ? (
@@ -926,7 +1093,7 @@ export default function App() {
           )}
         </div>
 
-        {/* Zone 2: Primary Navigation or Editor Tools */}
+        {/* Zone 2: Navigation or Editor Tools */}
         {view !== 'editor' ? (
           <nav className="flex items-center gap-2 shrink-0">
             <button
@@ -953,9 +1120,44 @@ export default function App() {
               <Box className="h-3.5 w-3.5" />
               <span>Assets Library</span>
             </button>
+            <button
+              type="button"
+              onClick={handleOpenStickmanLab}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                view === 'stickman_lab'
+                  ? 'bg-amber-400 text-zinc-950 font-semibold'
+                  : 'text-amber-300 hover:bg-zinc-900 hover:text-amber-200'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Stickman Lab</span>
+            </button>
           </nav>
         ) : (
           <div className="flex items-center gap-2 overflow-x-auto">
+            <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900">
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={undo}
+                title="Undo edit (Ctrl/Cmd+Z)"
+                aria-label="Undo edit"
+                className="flex items-center justify-center rounded-l-lg px-2 py-1.5 text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-35 cursor-pointer disabled:cursor-default"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <div className="h-4 w-px bg-zinc-800" />
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={redo}
+                title="Redo edit (Ctrl/Cmd+Shift+Z)"
+                aria-label="Redo edit"
+                className="flex items-center justify-center rounded-r-lg px-2 py-1.5 text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-35 cursor-pointer disabled:cursor-default"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
             <button
               type="button"
               onClick={handleSaveSettings}
@@ -979,6 +1181,14 @@ export default function App() {
             >
               <Sliders className="h-3.5 w-3.5" />
               <span>Director Mode</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenStickmanLab}
+              className="flex items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-400/10 px-3 py-1.5 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-400/20 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Stickman Lab</span>
             </button>
             <button
               type="button"
@@ -1042,7 +1252,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Content Area */}
       {view === 'gallery' && (
         <main className="min-h-0 flex-1 overflow-hidden">
           <GalleryView
@@ -1054,9 +1263,11 @@ export default function App() {
             }}
             onDuplicateProject={handleDuplicateProject}
             onDeleteProject={handleDeleteProject}
-            onResetBuiltinProject={handleResetBuiltinProject}
+            onResetBuiltinProject={handleResetBuiltinAndSync}
             onExportProjectJson={handleExportProjectJson}
-            onImportProjectFile={handleImportProjectFile}
+            onImportProjectFile={(file) =>
+              handleImportProjectFile(file, (saved) => openProjectInEditor(saved, false))
+            }
           />
         </main>
       )}
@@ -1067,9 +1278,21 @@ export default function App() {
         </main>
       )}
 
+      {view === 'stickman_lab' && (
+        <main className="min-h-0 flex-1 overflow-hidden">
+          <StickmanLabView
+            activeStyle={sanitizeStickmanStyleConfig(
+              directorOverrides.stickmanStyle ?? activeProject.directorOverrides?.stickmanStyle,
+            )}
+            activeProjectTitle={activeProject.title}
+            onApplyStyleToEpisode={handleApplyStyleFromLab}
+          />
+        </main>
+      )}
+
       {view === 'editor' && (
         <>
-          <main className="relative flex min-h-0 w-full flex-1 items-center justify-center gap-6 px-4 pt-3 pb-20">
+          <main className="relative flex min-h-0 w-full flex-1 items-center justify-center gap-6 px-4 pt-3 pb-24">
             <div
               onClick={handleStageTap}
               title={
@@ -1079,7 +1302,7 @@ export default function App() {
                     ? 'Tap to play with voiceover'
                     : 'Tap to play / pause'
               }
-              className={`relative h-full max-h-[calc(100vh-154px)] aspect-[9/16] select-none ${
+              className={`relative h-full max-h-[calc(100vh-172px)] aspect-[9/16] select-none ${
                 directorMode ? 'cursor-crosshair' : 'cursor-pointer'
               }`}
             >
@@ -1087,7 +1310,7 @@ export default function App() {
                 project={liveEditorProject}
                 currentTimeRef={currentTimeRef}
                 isPlaying={isPlaying}
-                showSubtitles={showSubtitles}
+                showSubtitles={activeProject.noOnScreenText ? false : showSubtitles}
                 subtitlePrefs={subtitlePrefs}
                 bloomEnabled={bloomEnabled}
                 bloomStrength={bloomStrength}
@@ -1098,25 +1321,36 @@ export default function App() {
                 gizmoMode={gizmoMode}
                 freeOrbit={freeOrbit}
                 showSafeGuides={showSafeGuides}
+                showClippingDebug={showClippingDebug}
+                showMotionOverlay={showMotionOverlay}
+                inspectedQaPayload={inspectedQaPayload}
+                orbitFocusPoint={orbitFocusPoint}
+                animaticMode={animaticMode}
+                onSoftwareGlChange={setIsSoftwareGl}
                 onSelectObject={setSelectedObjectId}
                 onUpdateObjectOverride={handleUpdateObjectOverride}
                 onChangeGizmoMode={setGizmoMode}
                 onTelemetry={setTelemetry}
+                onClippingIssues={setClippingIssues}
+                onColliderCoverageChange={setColliderCoverage}
                 onEditableCatalog={setEditableCatalog}
                 onCaptureThumbnail={handleCaptureThumbnail}
+                captureCameraRef={captureCameraRef}
+                runQaSweepRef={runQaSweepRef}
               />
 
-              <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-center justify-between text-[11px] font-medium text-white/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
-                <span className="truncate">{currentScene.title}</span>
-                <span className="font-mono-tabular shrink-0">
-                  {formatTime(currentTimeUi, activeProject.durationSec)}
-                </span>
-              </div>
+              {!activeProject.noOnScreenText && (
+                <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-center justify-between text-[11px] font-medium text-white/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                  <span className="truncate">{currentScene.title}</span>
+                  <span className="font-mono-tabular shrink-0">
+                    {formatTime(currentTimeUi, activeProject.durationSec)}
+                  </span>
+                </div>
+              )}
             </div>
 
-            {/* Scene Breakdown Side Drawer */}
             {showBreakdown && (
-              <aside className="hidden md:flex h-full max-h-[calc(100vh-154px)] w-[380px] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#12151e]">
+              <aside className="hidden md:flex h-full max-h-[calc(100vh-172px)] w-[380px] flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#12151e]">
                 <div className="border-b border-zinc-800 px-4 py-3">
                   <div className="flex items-center justify-between">
                     <h2 className="font-display text-sm font-bold text-white">
@@ -1174,122 +1408,19 @@ export default function App() {
               </aside>
             )}
 
-            {/* Director Mode Side Drawer (Desktop) */}
             {directorMode && (
-              <div className="hidden md:flex h-full max-h-[calc(100vh-154px)]">
-                <DirectorPanel
-                  sceneId={currentScene.id}
-                  sceneTitle={currentScene.title}
-                  sceneCount={activeProject.scenes.length}
-                  objectEntries={editableCatalog}
-                  overrides={directorOverrides}
-                  selectedObjectId={selectedObjectId}
-                  gizmoMode={gizmoMode}
-                  freeOrbit={freeOrbit}
-                  showSafeGuides={showSafeGuides}
-                  onSelectObject={setSelectedObjectId}
-                  onChangeGizmoMode={setGizmoMode}
-                  onToggleFreeOrbit={() => setFreeOrbit((v) => !v)}
-                  onToggleSafeGuides={() => setShowSafeGuides((v) => !v)}
-                  onUpdateObjectOverride={handleUpdateObjectOverride}
-                  onApplyObjectToAllScenes={handleApplyObjectToAllScenes}
-                  onUpdateCameraOverride={handleUpdateCameraOverride}
-                  onUpdateLightingOverride={handleUpdateLightingOverride}
-                  onSaveSettings={handleSaveSettings}
-                  onRestoreCheckpoint={handleRestoreCheckpoint}
-                  hasSavedCheckpoint={Boolean(lastSavedAt)}
-                  lastSavedAt={lastSavedAt}
-                  onExportSettingsFile={handleExportSettingsFile}
-                  onImportSettingsFile={handleImportSettingsFile}
-                  bloomEnabled={bloomEnabled}
-                  bloomStrength={bloomStrength}
-                  onToggleBloom={() => setBloomEnabled((v) => !v)}
-                  onChangeBloomStrength={setBloomStrength}
-                  bgmTrackId={activeProject.bgmTrackId ?? 'none'}
-                  bgmVolume={activeProject.bgmVolume ?? 0.28}
-                  sfxVolume={activeProject.sfxVolume ?? 0.78}
-                  sceneSfxId={currentScene.sfxId ?? 'none'}
-                  sceneImpactSfxId={currentScene.impactSfxId ?? 'none'}
-                  hasSceneImpact={currentScene.impactAt !== undefined}
-                  onChangeBgmTrack={handleChangeBgmTrack}
-                  onChangeBgmVolume={handleChangeBgmVolume}
-                  onChangeSfxVolume={handleChangeSfxVolume}
-                  onChangeSceneSfx={handleChangeSceneSfx}
-                  onChangeSceneImpactSfx={handleChangeSceneImpactSfx}
-                  onPreviewSfx={handlePreviewSfx}
-                  showSubtitles={showSubtitles}
-                  onToggleSubtitles={() => setShowSubtitles((v) => !v)}
-                  subtitlePrefs={subtitlePrefs}
-                  onUpdateSubtitlePrefs={setSubtitlePrefs}
-                  rigVersion={activeProject.rigVersion ?? 'v2'}
-                  onChangeRigVersion={handleChangeRigVersion}
-                  onAddPropAsset={handleAddPropAsset}
-                  onRemovePropAsset={handleRemovePropAsset}
-                  onResetScene={handleResetScene}
-                  onResetAll={handleResetAll}
-                />
+              <div className="hidden md:flex h-full max-h-[calc(100vh-172px)]">
+                <DirectorPanel {...directorPanelProps} />
               </div>
             )}
           </main>
 
-          {/* Mobile Drawer Overlay for Director Mode */}
           {directorMode && (
             <div className="md:hidden fixed inset-x-3 bottom-24 z-30 h-[52vh] shadow-2xl">
-              <DirectorPanel
-                sceneId={currentScene.id}
-                sceneTitle={currentScene.title}
-                sceneCount={activeProject.scenes.length}
-                objectEntries={editableCatalog}
-                overrides={directorOverrides}
-                selectedObjectId={selectedObjectId}
-                gizmoMode={gizmoMode}
-                freeOrbit={freeOrbit}
-                showSafeGuides={showSafeGuides}
-                onSelectObject={setSelectedObjectId}
-                onChangeGizmoMode={setGizmoMode}
-                onToggleFreeOrbit={() => setFreeOrbit((v) => !v)}
-                onToggleSafeGuides={() => setShowSafeGuides((v) => !v)}
-                onUpdateObjectOverride={handleUpdateObjectOverride}
-                onApplyObjectToAllScenes={handleApplyObjectToAllScenes}
-                onUpdateCameraOverride={handleUpdateCameraOverride}
-                onUpdateLightingOverride={handleUpdateLightingOverride}
-                onSaveSettings={handleSaveSettings}
-                onRestoreCheckpoint={handleRestoreCheckpoint}
-                hasSavedCheckpoint={Boolean(lastSavedAt)}
-                lastSavedAt={lastSavedAt}
-                onExportSettingsFile={handleExportSettingsFile}
-                onImportSettingsFile={handleImportSettingsFile}
-                bloomEnabled={bloomEnabled}
-                bloomStrength={bloomStrength}
-                onToggleBloom={() => setBloomEnabled((v) => !v)}
-                onChangeBloomStrength={setBloomStrength}
-                bgmTrackId={activeProject.bgmTrackId ?? 'none'}
-                bgmVolume={activeProject.bgmVolume ?? 0.28}
-                sfxVolume={activeProject.sfxVolume ?? 0.78}
-                sceneSfxId={currentScene.sfxId ?? 'none'}
-                sceneImpactSfxId={currentScene.impactSfxId ?? 'none'}
-                hasSceneImpact={currentScene.impactAt !== undefined}
-                onChangeBgmTrack={handleChangeBgmTrack}
-                onChangeBgmVolume={handleChangeBgmVolume}
-                onChangeSfxVolume={handleChangeSfxVolume}
-                onChangeSceneSfx={handleChangeSceneSfx}
-                onChangeSceneImpactSfx={handleChangeSceneImpactSfx}
-                onPreviewSfx={handlePreviewSfx}
-                showSubtitles={showSubtitles}
-                onToggleSubtitles={() => setShowSubtitles((v) => !v)}
-                subtitlePrefs={subtitlePrefs}
-                onUpdateSubtitlePrefs={setSubtitlePrefs}
-                rigVersion={activeProject.rigVersion ?? 'v2'}
-                onChangeRigVersion={handleChangeRigVersion}
-                onAddPropAsset={handleAddPropAsset}
-                onRemovePropAsset={handleRemovePropAsset}
-                onResetScene={handleResetScene}
-                onResetAll={handleResetAll}
-              />
+              <DirectorPanel {...directorPanelProps} />
             </div>
           )}
 
-          {/* Mobile Drawer Overlay for Scene Breakdown */}
           {showBreakdown && (
             <div className="md:hidden fixed inset-x-3 bottom-24 z-30 max-h-[55vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-[#12151e] p-3 shadow-2xl">
               <div className="mb-2 flex items-center justify-between">
@@ -1334,7 +1465,7 @@ export default function App() {
           )}
 
           {/* Bottom Control Dock */}
-          <div className="fixed bottom-3 left-1/2 z-30 w-[min(760px,95vw)] -translate-x-1/2">
+          <div className="fixed bottom-3 left-1/2 z-30 w-[min(780px,95vw)] -translate-x-1/2">
             <div className="flex justify-center">
               <button
                 type="button"
@@ -1357,25 +1488,20 @@ export default function App() {
 
             {!dockCollapsed && (
               <div className="rounded-xl border border-zinc-800 bg-[#141822]/95 px-3.5 py-2.5 shadow-2xl">
-                <div className="mb-2 flex items-center gap-3">
+                <div className="mb-2 flex items-center gap-2.5">
                   <span className="font-mono-tabular w-11 text-[11px] text-zinc-400 shrink-0">
                     {formatTime(currentTimeUi, activeProject.durationSec)}
                   </span>
-                  <div className="relative flex-1 flex items-center">
-                    <input
-                      type="range"
-                      min={0}
-                      max={activeProject.durationSec}
-                      step={0.05}
-                      value={currentTimeUi}
-                      onChange={(e) => handleSeek(parseFloat(e.target.value))}
-                      aria-label="Timeline scrubber"
-                      className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-zinc-800 accent-emerald-400"
-                      style={{
-                        background: `linear-gradient(to right, #10b981 ${progressPct}%, #27272a ${progressPct}%)`,
-                      }}
-                    />
-                  </div>
+                  <WaveformTimeline
+                    projectId={activeProject.id}
+                    audioSource={activeProject.audioSource}
+                    resolvedAudioUrl={resolvedAudioUrl}
+                    durationSec={activeProject.durationSec}
+                    currentTime={currentTimeUi}
+                    scenes={activeProject.scenes}
+                    onSeek={handleSeek}
+                    onAdjustBoundary={handleAdjustSceneBoundary}
+                  />
                   <span className="font-mono-tabular w-11 text-right text-[11px] text-zinc-400 shrink-0">
                     {formatTime(activeProject.durationSec, activeProject.durationSec)}
                   </span>
@@ -1486,12 +1612,11 @@ export default function App() {
             )}
           </div>
 
-          {/* Export MP4 Modal */}
           <ExportMp4Modal
             open={exportModalOpen}
             onClose={() => setExportModalOpen(false)}
             project={liveEditorProject}
-            showSubtitles={showSubtitles}
+            showSubtitles={activeProject.noOnScreenText ? false : showSubtitles}
             bloomEnabled={bloomEnabled}
             bloomStrength={bloomStrength}
             directorOverrides={directorOverrides}
@@ -1499,7 +1624,6 @@ export default function App() {
         </>
       )}
 
-      {/* AI New Short Generator Modal */}
       <NewShortModal
         open={newShortOpen}
         prefill={newShortPrefill}

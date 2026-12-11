@@ -29,8 +29,16 @@ export const sharedOutlineResolution: THREE.IUniform<THREE.Vector2> = {
   value: new THREE.Vector2(540, 960),
 };
 
+export const sharedOutlineBoilTime: THREE.IUniform<number> = { value: 0 };
+export const sharedOutlineBoilAmp: THREE.IUniform<number> = { value: 0 };
+
 export function updateOutlineViewportResolution(width: number, height: number): void {
   sharedOutlineResolution.value.set(Math.max(1, width), Math.max(1, height));
+}
+
+export function updateOutlineBoilState(timeSec: number, boilAmp: number): void {
+  sharedOutlineBoilTime.value = Math.floor(timeSec * 12) / 12;
+  sharedOutlineBoilAmp.value = boilAmp;
 }
 
 const smoothOutlineGeomCache = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
@@ -84,9 +92,11 @@ const _outlineColorScratch = new THREE.Color();
 export function createScreenSpaceOutlineMaterial(
   widthPx = 2.5,
   colorHex: THREE.ColorRepresentation = 0x16121e,
+  perMeshBoilAmp?: number,
 ): THREE.ShaderMaterial {
   _outlineColorScratch.set(colorHex);
-  const key = `${widthPx.toFixed(2)}_${_outlineColorScratch.getHexString()}`;
+  const boilKey = perMeshBoilAmp !== undefined ? `_b${perMeshBoilAmp.toFixed(2)}` : '';
+  const key = `${widthPx.toFixed(2)}_${_outlineColorScratch.getHexString()}${boilKey}`;
   const pooled = outlineMatPool.get(key);
   if (pooled) return pooled;
 
@@ -95,6 +105,11 @@ export function createScreenSpaceOutlineMaterial(
       uOutlineColor: { value: _outlineColorScratch.clone() },
       uOutlineWidthPixels: { value: widthPx },
       uViewportResolution: sharedOutlineResolution,
+      uBoilTime: sharedOutlineBoilTime,
+      uBoilAmp:
+        perMeshBoilAmp !== undefined
+          ? { value: perMeshBoilAmp }
+          : sharedOutlineBoilAmp,
     },
     side: THREE.BackSide,
     depthWrite: true,
@@ -104,15 +119,25 @@ export function createScreenSpaceOutlineMaterial(
     vertexShader: /* glsl */ `
       uniform float uOutlineWidthPixels;
       uniform vec2 uViewportResolution;
+      uniform float uBoilTime;
+      uniform float uBoilAmp;
       void main() {
-        vec4 clipPosition = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec3 p = position;
+        if (uBoilAmp > 0.0001) {
+          float phase = uBoilTime * 19.3;
+          float n1 = sin(p.x * 38.0 + p.y * 27.0 + phase);
+          float n2 = cos(p.y * 44.0 - p.z * 31.0 + phase * 1.37);
+          p += normal * (n1 * 0.5 + n2 * 0.5) * uBoilAmp;
+        }
+        vec4 clipPosition = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
         vec3 viewNormal = normalize(normalMatrix * normal);
         vec4 clipNormal = projectionMatrix * vec4(viewNormal, 0.0);
         vec2 screenNormal = clipNormal.xy;
         float len = length(screenNormal);
         if (len > 0.0001) {
           screenNormal /= len;
-          vec2 offset = screenNormal * (uOutlineWidthPixels / uViewportResolution) * (2.0 * clipPosition.w);
+          float boilPx = uOutlineWidthPixels * (1.0 + uBoilAmp * 18.0 * sin(p.y * 25.0 + uBoilTime * 15.0));
+          vec2 offset = screenNormal * (boilPx / uViewportResolution) * (2.0 * clipPosition.w);
           clipPosition.xy += offset;
         }
         gl_Position = clipPosition;
@@ -299,41 +324,164 @@ export function createPetriDishShaderMaterial(): {
   return { material, uniforms };
 }
 
+export interface BackdropShaderUniforms {
+  [uniform: string]: THREE.IUniform<unknown>;
+  uTopColor: THREE.IUniform<THREE.Color>;
+  uHorizonColor: THREE.IUniform<THREE.Color>;
+  uTime: THREE.IUniform<number>;
+  uCloudOpacity: THREE.IUniform<number>;
+  uSunDir: THREE.IUniform<THREE.Vector3>;
+}
+
 export function createBackdropShader(
   topColor = '#284b8c',
   horizonColor = '#b7d4ee',
+  opts?: { cloudOpacity?: number; sunDir?: THREE.Vector3 },
 ): {
   material: THREE.ShaderMaterial;
-  uniforms: {
-    uTopColor: THREE.IUniform<THREE.Color>;
-    uHorizonColor: THREE.IUniform<THREE.Color>;
-  };
+  uniforms: BackdropShaderUniforms;
 } {
-  const uniforms = {
+  const uniforms: BackdropShaderUniforms = {
     uTopColor: { value: new THREE.Color(topColor) },
     uHorizonColor: { value: new THREE.Color(horizonColor) },
+    uTime: { value: 0 },
+    uCloudOpacity: { value: opts?.cloudOpacity ?? 0.92 },
+    uSunDir: {
+      value: (opts?.sunDir ?? new THREE.Vector3(-0.48, 0.34, -0.81)).clone().normalize(),
+    },
   };
 
   const material = new THREE.ShaderMaterial({
     uniforms,
     side: THREE.BackSide,
     depthWrite: false,
+    fog: false,
     vertexShader: /* glsl */ `
       varying vec3 vWorldPos;
+      varying vec3 vLocalDir;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
+        vLocalDir = normalize(position);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 uTopColor;
       uniform vec3 uHorizonColor;
+      uniform float uTime;
+      uniform float uCloudOpacity;
+      uniform vec3 uSunDir;
       varying vec3 vWorldPos;
+      varying vec3 vLocalDir;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      }
+
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.5;
+        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+        for (int i = 0; i < 5; i++) {
+          v += a * vnoise(p);
+          p = rot * p * 2.04 + vec2(17.1, 31.7);
+          a *= 0.5;
+        }
+        return v;
+      }
+
       void main() {
-        float h = clamp((vWorldPos.y + 6.0) / 26.0, 0.0, 1.0);
-        vec3 col = mix(uHorizonColor, uTopColor, smoothstep(0.0, 0.85, h));
-        gl_FragColor = vec4(col, 1.0);
+        vec3 dir = normalize(vLocalDir);
+        float elev = clamp(dir.y, -0.25, 1.0);
+        float h = clamp((elev + 0.10) / 0.92, 0.0, 1.0);
+        vec3 skyCol = mix(uHorizonColor, uTopColor, smoothstep(0.0, 0.85, h));
+
+        // Detect day vs night from sky luminance
+        float skyLuma = dot(uTopColor, vec3(0.299, 0.587, 0.114));
+        float dayFactor = smoothstep(0.14, 0.34, skyLuma);
+
+        // Warm horizon atmospheric glow
+        float horizonGlow = exp(-abs(dir.y - 0.02) * 8.5) * 0.24 * dayFactor;
+        skyCol += mix(uHorizonColor, vec3(1.0, 0.94, 0.82), 0.55) * horizonGlow;
+
+        // Soft sun disc + halo during daytime/golden hour
+        vec3 sunD = normalize(uSunDir);
+        float sunDot = max(dot(dir, sunD), 0.0);
+        float sunHalo = pow(sunDot, 12.0) * 0.28 + pow(sunDot, 96.0) * 0.52;
+        float sunDisc = smoothstep(0.9965, 0.9988, sunDot);
+        vec3 sunTint = mix(vec3(1.0, 0.86, 0.62), vec3(1.0, 0.98, 0.92), smoothstep(0.2, 0.6, sunD.y));
+        skyCol += sunTint * (sunHalo + sunDisc * 1.15) * dayFactor;
+
+        // Subtle twinkling stars when sky is dark (night scenes)
+        float nightFactor = 1.0 - dayFactor;
+        if (nightFactor > 0.02 && dir.y > 0.04) {
+          vec2 starUv = dir.xz / (dir.y + 0.25) * 42.0;
+          vec2 cell = floor(starUv);
+          vec2 f = fract(starUv) - 0.5;
+          float rnd = hash21(cell);
+          if (rnd > 0.955) {
+            float twinkle = 0.65 + 0.35 * sin(uTime * (2.5 + rnd * 4.0) + rnd * 40.0);
+            float star = smoothstep(0.14, 0.02, length(f)) * twinkle * smoothstep(0.04, 0.28, dir.y);
+            skyCol += vec3(0.88, 0.94, 1.0) * star * nightFactor;
+          }
+        }
+
+        // Animated layered procedural clouds projected across upper sky hemisphere
+        if (uCloudOpacity > 0.01 && dir.y > 0.01) {
+          vec2 skyPlane = dir.xz / (dir.y + 0.20);
+          vec2 wind1 = vec2(uTime * 0.018, uTime * 0.007);
+          vec2 wind2 = vec2(uTime * 0.032, -uTime * 0.011);
+
+          // Main fluffy cumulus layer with slight 2-step cel-shaded volume
+          float n1 = fbm(skyPlane * 1.15 + wind1);
+          float nDetail = fbm(skyPlane * 2.75 - wind1 * 1.4 + vec2(4.2, 1.9));
+          float density = n1 * 0.72 + nDetail * 0.28;
+          float cloudMask = smoothstep(0.47, 0.68, density);
+
+          // Sun-shifted density sample for sunlit cloud tops vs cool shaded bellies
+          vec2 sunOff = sunD.xz * 0.14;
+          float nLit = fbm((skyPlane + sunOff) * 1.15 + wind1) * 0.72 + nDetail * 0.28;
+          float selfShadow = clamp((density - nLit) * 3.8 + 0.55, 0.0, 1.0);
+          float celLight = smoothstep(0.28, 0.72, selfShadow);
+
+          // Secondary high-altitude wispy clouds
+          float cirrus = fbm(skyPlane * 2.2 + wind2 + vec2(11.3, 6.4));
+          float cirrusMask = smoothstep(0.56, 0.80, cirrus) * 0.42;
+
+          // Fade clouds smoothly near the horizon so they never clip harshly
+          float horizonFade = smoothstep(0.015, 0.22, dir.y) * smoothstep(0.99, 0.35, length(skyPlane) * 0.12);
+
+          vec3 cloudBright = mix(
+            mix(uHorizonColor * 0.65, vec3(0.42, 0.50, 0.68), 0.4),
+            mix(vec3(1.0, 0.99, 0.97), sunTint, 0.22 + pow(sunDot, 4.0) * 0.35),
+            dayFactor
+          );
+          vec3 cloudShadow = mix(
+            uTopColor * 0.85,
+            mix(uTopColor, uHorizonColor, 0.55) * 0.88 + vec3(0.08, 0.10, 0.14),
+            dayFactor
+          );
+
+          vec3 cumulusCol = mix(cloudShadow, cloudBright, celLight);
+          float finalAlpha = clamp((cloudMask * 0.92 + cirrusMask) * horizonFade * uCloudOpacity, 0.0, 0.96);
+          skyCol = mix(skyCol, cumulusCol, finalAlpha);
+        }
+
+        gl_FragColor = vec4(skyCol, 1.0);
       }
     `,
   });
@@ -466,4 +614,207 @@ export function createMirrorReflectiveShaderMaterial(opts?: {
 
   return { material, uniforms };
 }
+
+/**
+ * Translucent architectural reflective glass shader (classroom windows, corridor glass,
+ * exterior school facade windows). Auto-updates via StageSimulation reflectiveMirrors!
+ */
+export function createReflectiveGlassShaderMaterial(opts?: {
+  tint?: string;
+  baseAlpha?: number;
+  reflectivity?: number;
+  opaque?: boolean;
+}): {
+  material: THREE.ShaderMaterial;
+  uniforms: ReflectiveMirrorUniforms & { uBaseAlpha: THREE.IUniform<number> };
+} {
+  const opaque = Boolean(opts?.opaque);
+  const uniforms: ReflectiveMirrorUniforms & { uBaseAlpha: THREE.IUniform<number> } = {
+    uTime: { value: 0 },
+    uSkyTop: { value: new THREE.Color('#6ca8e6') },
+    uSkyHorizon: { value: new THREE.Color('#e6f2ff') },
+    uFloorColor: { value: new THREE.Color('#8c96a5') },
+    uAccentColor: { value: new THREE.Color('#ffe5b4') },
+    uKeyLightDir: { value: new THREE.Vector3(-0.5, 0.7, -0.2).normalize() },
+    uKeyLightColor: { value: new THREE.Color('#fff2d6') },
+    uTint: { value: new THREE.Color(opts?.tint ?? '#bae6fd') },
+    uReflectivity: { value: opts?.reflectivity ?? 0.78 },
+    uBaseAlpha: { value: opaque ? 1.0 : (opts?.baseAlpha ?? 0.34) },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    transparent: !opaque,
+    depthWrite: opaque,
+    side: opaque ? THREE.FrontSide : THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSkyTop;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uFloorColor;
+      uniform vec3 uAccentColor;
+      uniform vec3 uKeyLightDir;
+      uniform vec3 uKeyLightColor;
+      uniform vec3 uTint;
+      uniform float uReflectivity;
+      uniform float uBaseAlpha;
+
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        if (!gl_FrontFacing) N = -N;
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 R = reflect(-V, N);
+
+        // Sky + animated cloud reflection across glass surface
+        float upMix = smoothstep(-0.08, 0.55, R.y);
+        vec3 skyRefl = mix(uSkyHorizon, uSkyTop, smoothstep(0.0, 0.85, max(0.0, R.y)));
+        vec2 cloudUv = R.xz / (abs(R.y) + 0.35) * 1.4 + vec2(uTime * 0.04, uTime * 0.015);
+        float cloudWisp = smoothstep(0.48, 0.78, vnoise(cloudUv) * 0.65 + vnoise(cloudUv * 2.2) * 0.35);
+        float dayness = smoothstep(0.12, 0.35, dot(uSkyTop, vec3(0.299, 0.587, 0.114)));
+        skyRefl = mix(skyRefl, vec3(1.0, 0.99, 0.97), cloudWisp * 0.45 * dayness * smoothstep(-0.05, 0.35, R.y));
+
+        vec3 env = mix(uFloorColor * 0.78, skyRefl, upMix);
+
+        // Specular sun glint + crisp diagonal toon window sheen streaks
+        vec3 L = normalize(uKeyLightDir);
+        vec3 H = normalize(L + V);
+        float spec = pow(max(dot(N, H), 0.0), 48.0);
+        float diag = (vWorldPos.x * 0.32 + vWorldPos.z * 0.32 + vWorldPos.y * 0.55) + dot(V.xz, vec2(0.22, -0.14));
+        float streak1 = smoothstep(0.09, 0.015, abs(fract(diag * 0.65) - 0.35));
+        float streak2 = smoothstep(0.045, 0.008, abs(fract(diag * 0.65) - 0.46));
+
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.4);
+        vec3 col = mix(uTint * 0.78, env, uReflectivity);
+        col += uKeyLightColor * spec * 0.75;
+        col += vec3(0.95, 0.98, 1.0) * (streak1 * 0.28 + streak2 * 0.18 + fresnel * 0.34);
+
+        float alpha = clamp(uBaseAlpha + fresnel * 0.42 + streak1 * 0.18 + spec * 0.35, 0.0, 1.0);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  material.userData.isReflectiveMirror = true;
+  material.userData.mirrorUniforms = uniforms;
+  return { material, uniforms };
+}
+
+/**
+ * Polished cel-metallic reflective gold/chrome shader (trophies, metallic fixtures).
+ * Auto-updates via StageSimulation reflectiveMirrors!
+ */
+export function createReflectiveMetalShaderMaterial(opts?: {
+  baseColor?: string;
+  highlightColor?: string;
+  reflectivity?: number;
+}): {
+  material: THREE.ShaderMaterial;
+  uniforms: ReflectiveMirrorUniforms;
+} {
+  const uniforms: ReflectiveMirrorUniforms = {
+    uTime: { value: 0 },
+    uSkyTop: { value: new THREE.Color('#8ec5fc') },
+    uSkyHorizon: { value: new THREE.Color('#fff1d6') },
+    uFloorColor: { value: new THREE.Color('#7c5a1f') },
+    uAccentColor: { value: new THREE.Color('#fef08a') },
+    uKeyLightDir: { value: new THREE.Vector3(-0.5, 0.72, -0.2).normalize() },
+    uKeyLightColor: { value: new THREE.Color('#fff5d6') },
+    uTint: { value: new THREE.Color(opts?.baseColor ?? '#f59e0b') },
+    uReflectivity: { value: opts?.reflectivity ?? 0.72 },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSkyTop;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uFloorColor;
+      uniform vec3 uAccentColor;
+      uniform vec3 uKeyLightDir;
+      uniform vec3 uKeyLightColor;
+      uniform vec3 uTint;
+      uniform float uReflectivity;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 R = reflect(-V, N);
+        vec3 L = normalize(uKeyLightDir);
+
+        // Stepped cel-metallic diffuse + anisotropic reflection bands
+        float ndl = dot(N, L) * 0.5 + 0.5;
+        float celDiff = smoothstep(0.28, 0.34, ndl) * 0.45 + smoothstep(0.62, 0.68, ndl) * 0.35 + 0.28;
+
+        // Environment reflection tinted by metal color
+        float envBand = smoothstep(-0.15, 0.45, R.y);
+        vec3 envRefl = mix(uTint * 0.42, mix(uSkyHorizon, uSkyTop, max(0.0, R.y)) * (uTint * 1.15 + vec3(0.18)), envBand);
+
+        // Crisp stylized specular bands + moving sparkle glint
+        vec3 H = normalize(L + V);
+        float specTight = smoothstep(0.92, 0.96, max(dot(N, H), 0.0));
+        float specBroad = pow(max(dot(N, H), 0.0), 18.0) * 0.55;
+        float glint = smoothstep(0.94, 0.99, sin(R.x * 5.0 + R.y * 4.0 + uTime * 1.6)) * 0.32;
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.5);
+
+        vec3 col = mix(uTint * celDiff, envRefl, uReflectivity * 0.65);
+        col += uKeyLightColor * (specBroad + specTight * 0.85 + glint);
+        col += mix(uTint, vec3(1.0, 0.97, 0.82), 0.6) * fresnel * 0.42;
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  material.userData.isReflectiveMirror = true;
+  material.userData.mirrorUniforms = uniforms;
+  return { material, uniforms };
+}
+
 

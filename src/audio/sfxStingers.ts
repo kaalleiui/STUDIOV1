@@ -384,6 +384,53 @@ export function scheduleSfxAtTime(
       });
       break;
     }
+
+    case 'sfx_electric_zap': {
+      // High-voltage electric arc crackle + sharp thunder sub punch
+      playTone(ctx, dest, {
+        type: 'sawtooth',
+        freqStart: 420,
+        freqEnd: 115,
+        startTime,
+        attack: 0.004,
+        duration: 0.36,
+        peakGain: 0.22 * v,
+        filterType: 'bandpass',
+        filterFreqStart: 1950,
+        filterFreqEnd: 460,
+        filterQ: 3.2,
+      });
+      playTone(ctx, dest, {
+        type: 'square',
+        freqStart: 980,
+        freqEnd: 190,
+        startTime: startTime + 0.03,
+        attack: 0.002,
+        duration: 0.22,
+        peakGain: 0.14 * v,
+      });
+      playNoise(ctx, dest, {
+        startTime,
+        duration: 0.42,
+        attack: 0.003,
+        peakGain: 0.36 * v,
+        filterType: 'bandpass',
+        freqStart: 3600,
+        freqEnd: 1200,
+        q: 1.4,
+        offsetSec: 0.1,
+      });
+      playTone(ctx, dest, {
+        type: 'sine',
+        freqStart: 115,
+        freqEnd: 34,
+        startTime,
+        attack: 0.004,
+        duration: 0.45,
+        peakGain: 0.32 * v,
+      });
+      break;
+    }
   }
 }
 

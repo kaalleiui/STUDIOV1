@@ -1,22 +1,24 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { evaluateCameraForProject, getBeatAtTime } from '../three/cameraMath';
-import { buildPenicillinWorld, WorldHandles } from '../three/worldBuilder';
-import { buildModularWorld } from '../three/modularWorldBuilder';
-import { ReflectiveMirrorUniforms, updateOutlineViewportResolution } from '../three/shaders';
-import { WordTiming } from '../story/penicillinData';
+import { StageSimulation } from '../three/stageSimulation';
+import {
+  ClippingDebugOverlay,
+  type ClippingIssue,
+  type ColliderCoverageSummary,
+  type QaInspectOverlayPayload,
+  summarizeColliderCoverage,
+} from '../three/clippingDebugger';
+import { MotionDebugOverlay } from '../three/motionDebugOverlay';
+import { EpisodeQaReport, runEpisodeQaSweep } from '../three/sceneQaAuditor';
+import { findBeatBinary } from '../three/timingLookup';
+import { CINEMATIC_MOVE_MAP, QaPacingProfileId } from '../story/cinemaGrammar';
 import {
   DEFAULT_SUBTITLE_PREFERENCES,
   DirectorOverrides,
-  EDITABLE_OBJECT_LABELS,
   EditableObjectId,
+  getCameraOverride,
   ObjectTransformOverride,
   SubtitlePreferences,
 } from '../story/directorStore';
@@ -46,6 +48,12 @@ interface ShortStageProps {
   gizmoMode: 'translate' | 'rotate' | 'scale';
   freeOrbit: boolean;
   showSafeGuides: boolean;
+  showClippingDebug?: boolean;
+  showMotionOverlay?: boolean;
+  inspectedQaPayload?: QaInspectOverlayPayload | null;
+  orbitFocusPoint?: [number, number, number] | null;
+  animaticMode?: boolean;
+  onSoftwareGlChange?: (isSoftwareGl: boolean) => void;
   onSelectObject?: (id: EditableObjectId | null) => void;
   onUpdateObjectOverride?: (
     sceneId: number,
@@ -54,15 +62,22 @@ interface ShortStageProps {
   ) => void;
   onChangeGizmoMode?: (mode: 'translate' | 'rotate' | 'scale') => void;
   onTelemetry?: (snap: TelemetrySnapshot) => void;
+  onClippingIssues?: (issues: ClippingIssue[]) => void;
+  onColliderCoverageChange?: (coverage: ColliderCoverageSummary) => void;
   onEditableCatalog?: (entries: { id: string; label: string }[]) => void;
   onCaptureThumbnail?: (projectId: string, dataUrl: string) => void;
+  captureCameraRef?: React.MutableRefObject<
+    (() => { pos: [number, number, number]; target: [number, number, number] } | null) | null
+  >;
+  runQaSweepRef?: React.MutableRefObject<
+    | ((
+        pacingProfileId: QaPacingProfileId,
+        signal: AbortSignal,
+        onProgress: (currentBeat: number, totalBeats: number, beatTitle: string) => void,
+      ) => Promise<EpisodeQaReport>)
+    | null
+  >;
 }
-
-const _lookMat = new THREE.Matrix4();
-const _targetQuat = new THREE.Quaternion();
-const _rollQuat = new THREE.Quaternion();
-const _zAxis = new THREE.Vector3(0, 0, 1);
-const _upVec = new THREE.Vector3(0, 1, 0);
 
 function detectSoftwareGl(): boolean {
   try {
@@ -76,14 +91,6 @@ function detectSoftwareGl(): boolean {
   } catch {
     return false;
   }
-}
-
-function findWordAtTime(timings: WordTiming[], t: number): WordTiming | null {
-  for (let i = 0; i < timings.length; i++) {
-    const w = timings[i];
-    if (t >= w.start && t < w.end) return w;
-  }
-  return null;
 }
 
 export const ShortStage: React.FC<ShortStageProps> = ({
@@ -101,14 +108,25 @@ export const ShortStage: React.FC<ShortStageProps> = ({
   gizmoMode,
   freeOrbit,
   showSafeGuides,
+  showClippingDebug = false,
+  showMotionOverlay = false,
+  inspectedQaPayload = null,
+  orbitFocusPoint = null,
+  animaticMode = false,
+  onSoftwareGlChange,
   onSelectObject,
   onUpdateObjectOverride,
   onChangeGizmoMode,
   onTelemetry,
+  onClippingIssues,
+  onColliderCoverageChange,
   onEditableCatalog,
   onCaptureThumbnail,
+  captureCameraRef,
+  runQaSweepRef,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const simulationRef = useRef<StageSimulation | null>(null);
   const projectRef = useRef(project);
   const bloomEnabledRef = useRef(bloomEnabled);
   const bloomStrengthRef = useRef(bloomStrength);
@@ -118,13 +136,22 @@ export const ShortStage: React.FC<ShortStageProps> = ({
   const selectedObjRef = useRef(selectedObjectId);
   const gizmoModeRef = useRef(gizmoMode);
   const freeOrbitRef = useRef(freeOrbit);
+  const showClippingDebugRef = useRef(showClippingDebug);
+  const showMotionOverlayRef = useRef(showMotionOverlay);
+  const inspectedQaPayloadRef = useRef<QaInspectOverlayPayload | null>(inspectedQaPayload);
+  const orbitFocusPointRef = useRef<[number, number, number] | null>(orbitFocusPoint);
+  const animaticModeRef = useRef(animaticMode);
+  const qaSweepingRef = useRef(false);
 
   const onTelemetryRef = useRef(onTelemetry);
+  const onClippingIssuesRef = useRef(onClippingIssues);
+  const onColliderCoverageChangeRef = useRef(onColliderCoverageChange);
   const onSelectObjectRef = useRef(onSelectObject);
   const onUpdateObjectOverrideRef = useRef(onUpdateObjectOverride);
   const onChangeGizmoModeRef = useRef(onChangeGizmoMode);
   const onEditableCatalogRef = useRef(onEditableCatalog);
   const onCaptureThumbnailRef = useRef(onCaptureThumbnail);
+  const onSoftwareGlChangeRef = useRef(onSoftwareGlChange);
   const markDirtyRef = useRef<((frames?: number) => void) | null>(null);
 
   useEffect(() => {
@@ -164,11 +191,37 @@ export const ShortStage: React.FC<ShortStageProps> = ({
     markDirtyRef.current?.(2);
   }, [freeOrbit]);
   useEffect(() => {
+    showClippingDebugRef.current = showClippingDebug;
+    markDirtyRef.current?.(2);
+  }, [showClippingDebug]);
+  useEffect(() => {
+    showMotionOverlayRef.current = showMotionOverlay;
+    markDirtyRef.current?.(2);
+  }, [showMotionOverlay]);
+  useEffect(() => {
+    inspectedQaPayloadRef.current = inspectedQaPayload;
+    markDirtyRef.current?.(3);
+  }, [inspectedQaPayload]);
+  useEffect(() => {
+    orbitFocusPointRef.current = orbitFocusPoint;
+    markDirtyRef.current?.(3);
+  }, [orbitFocusPoint]);
+  useEffect(() => {
+    animaticModeRef.current = animaticMode;
+    markDirtyRef.current?.(3);
+  }, [animaticMode]);
+  useEffect(() => {
     markDirtyRef.current?.(2);
   }, [currentTimeUi]);
   useEffect(() => {
     onTelemetryRef.current = onTelemetry;
   }, [onTelemetry]);
+  useEffect(() => {
+    onClippingIssuesRef.current = onClippingIssues;
+  }, [onClippingIssues]);
+  useEffect(() => {
+    onColliderCoverageChangeRef.current = onColliderCoverageChange;
+  }, [onColliderCoverageChange]);
   useEffect(() => {
     onSelectObjectRef.current = onSelectObject;
   }, [onSelectObject]);
@@ -184,8 +237,20 @@ export const ShortStage: React.FC<ShortStageProps> = ({
   useEffect(() => {
     onCaptureThumbnailRef.current = onCaptureThumbnail;
   }, [onCaptureThumbnail]);
+  useEffect(() => {
+    onSoftwareGlChangeRef.current = onSoftwareGlChange;
+  }, [onSoftwareGlChange]);
 
-  const worldRebuildKey = `${project.id}|${project.stageTheme}|${project.rigVersion ?? 'v2'}|${project.character.id}|${project.propIds.join(',')}|${project.signTitle}|${project.signSubtitle}`;
+  // Lightweight sign-text canvas update without rebuilding the entire WebGL stage
+  useEffect(() => {
+    simulationRef.current?.updateSignText(
+      project.signTitle || project.title.toUpperCase(),
+      project.signSubtitle || project.language.toUpperCase(),
+    );
+    markDirtyRef.current?.(2);
+  }, [project.signTitle, project.signSubtitle, project.title, project.language]);
+
+  const worldRebuildKey = `${project.id}|${project.stageTheme}|${project.rigVersion ?? 'v2'}|${project.character.id}|${project.propIds.join(',')}`;
 
   useEffect(() => {
     const container = mountRef.current;
@@ -193,6 +258,7 @@ export const ShortStage: React.FC<ShortStageProps> = ({
 
     const activeProject = projectRef.current;
     const isSoftwareGl = detectSoftwareGl();
+    onSoftwareGlChangeRef.current?.(isSoftwareGl);
     const width = Math.max(270, container.clientWidth);
     const height = Math.max(480, container.clientHeight);
 
@@ -212,42 +278,47 @@ export const ShortStage: React.FC<ShortStageProps> = ({
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
 
-    const scene = new THREE.Scene();
-    scene.fog = new THREE.Fog('#adc9e3', 7.5, 25);
-
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = envTexture;
-    scene.environmentIntensity = 0.24;
-    pmremGenerator.dispose();
-
-    const camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 60);
-    updateOutlineViewportResolution(width, height);
-    const world: WorldHandles =
-      activeProject.stageTheme === 'penicillin_lab'
-        ? buildPenicillinWorld(scene, isSoftwareGl, activeProject.rigVersion ?? 'v2', activeProject.propIds)
-        : buildModularWorld(scene, isSoftwareGl, activeProject);
-
-    const catalogEntries = Object.keys(world.editableObjects).map((id) => ({
-      id,
-      label: world.editableLabels?.[id] ?? EDITABLE_OBJECT_LABELS[id] ?? id,
-    }));
-    onEditableCatalogRef.current?.(catalogEntries);
-
-    const reflectiveMirrors: ReflectiveMirrorUniforms[] = [];
-    world.root.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj.material instanceof THREE.ShaderMaterial) {
-        if (obj.material.userData?.isReflectiveMirror && obj.material.userData?.mirrorUniforms) {
-          reflectiveMirrors.push(obj.material.userData.mirrorUniforms as ReflectiveMirrorUniforms);
-        }
-      }
+    const simulation = new StageSimulation({
+      renderer,
+      project: activeProject,
+      width,
+      height,
+      lowSpec: isSoftwareGl,
+      enableBloomComposer: !isSoftwareGl,
     });
+    simulationRef.current = simulation;
+    const { scene, camera, world } = simulation;
+
+    const initialScene = findBeatBinary(activeProject.scenes, currentTimeRef.current);
+    onEditableCatalogRef.current?.(simulation.getEditableCatalog(initialScene.id));
 
     const orbitControls = new OrbitControls(camera, renderer.domElement);
     orbitControls.enableDamping = !isSoftwareGl;
     orbitControls.dampingFactor = 0.08;
     orbitControls.enabled = false;
     orbitControls.target.set(0, 1.25, -0.2);
+
+    if (captureCameraRef) {
+      captureCameraRef.current = () => {
+        const tgt = freeOrbitRef.current
+          ? orbitControls.target
+          : lastCamTargetVec;
+        return {
+          pos: [
+            Number(camera.position.x.toFixed(3)),
+            Number(camera.position.y.toFixed(3)),
+            Number(camera.position.z.toFixed(3)),
+          ],
+          target: [
+            Number(tgt.x.toFixed(3)),
+            Number(tgt.y.toFixed(3)),
+            Number(tgt.z.toFixed(3)),
+          ],
+        };
+      };
+    }
+
+    const lastCamTargetVec = new THREE.Vector3(0, 1.25, -0.2);
 
     const transformControls = new TransformControls(camera, renderer.domElement);
     transformControls.setSize(0.85);
@@ -259,16 +330,64 @@ export const ShortStage: React.FC<ShortStageProps> = ({
     selectionBoxHelper.visible = false;
     scene.add(selectionBoxHelper);
 
+    const clippingOverlay = new ClippingDebugOverlay();
+    scene.add(clippingOverlay.group);
+    const motionOverlay = new MotionDebugOverlay();
+    scene.add(motionOverlay.group);
+    let lastClipSig = '';
+    let lastAppliedOrbitFocus: [number, number, number] | null = null;
+
+    // Emit immediate pre-flight collider coverage summary for the QA tab
+    onColliderCoverageChangeRef.current?.(
+      summarizeColliderCoverage(world.colliders, world.floorZones),
+    );
+
+    if (runQaSweepRef) {
+      runQaSweepRef.current = async (pacingProfileId, signal, onProgress) => {
+        qaSweepingRef.current = true;
+        try {
+          return await runEpisodeQaSweep({
+            simulation,
+            clippingOverlay,
+            project: projectRef.current,
+            overrides: overridesRef.current,
+            pacingProfileId,
+            bloomEnabled: bloomEnabledRef.current,
+            bloomStrength: bloomStrengthRef.current,
+            restoreTimeSec: currentTimeRef.current,
+            restoreAnimaticMode: animaticModeRef.current,
+            signal,
+            onProgress,
+          });
+        } finally {
+          qaSweepingRef.current = false;
+          markDirty(3);
+        }
+      };
+    }
+
     let isDraggingGizmo = false;
     let activeSceneIdForDrag = 1;
     let dirtyFramesLeft = 4;
     let boxHelperDirty = true;
+    let contextLost = false;
 
     const markDirty = (frames = 2) => {
       dirtyFramesLeft = Math.max(dirtyFramesLeft, frames);
       boxHelperDirty = true;
     };
     markDirtyRef.current = markDirty;
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      markDirty(4);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
     orbitControls.addEventListener('change', () => {
       markDirty(2);
@@ -288,16 +407,31 @@ export const ShortStage: React.FC<ShortStageProps> = ({
       const base = world.baseTransforms[selId];
       if (!obj || !base) return;
 
+      const prevOv = overridesRef.current.objects[activeSceneIdForDrag]?.[selId];
+      const baseScale = Math.max(0.01, base.scale);
+      const sxRaw = THREE.MathUtils.clamp(obj.scale.x / baseScale, 0.2, 6.0);
+      const syRaw = THREE.MathUtils.clamp(obj.scale.y / baseScale, 0.2, 6.0);
+      const szRaw = THREE.MathUtils.clamp(obj.scale.z / baseScale, 0.2, 6.0);
+      const isUniform = Math.abs(sxRaw - syRaw) < 0.015 && Math.abs(sxRaw - szRaw) < 0.015;
       const nextOv: ObjectTransformOverride = {
         posDelta: [
           Number((obj.position.x - base.pos.x).toFixed(3)),
           Number((obj.position.y - base.pos.y).toFixed(3)),
           Number((obj.position.z - base.pos.z).toFixed(3)),
         ],
+        rotXDelta: Number((obj.rotation.x - (base.rotX ?? 0)).toFixed(3)),
         rotYDelta: Number((obj.rotation.y - base.rotY).toFixed(3)),
-        scaleMul: Number(
-          THREE.MathUtils.clamp(obj.scale.x / Math.max(0.01, base.scale), 0.25, 3.0).toFixed(3),
-        ),
+        rotZDelta: Number((obj.rotation.z - (base.rotZ ?? 0)).toFixed(3)),
+        scaleMul: isUniform
+          ? Number(THREE.MathUtils.clamp(sxRaw, 0.25, 4.0).toFixed(3))
+          : (prevOv?.scaleMul ?? 1),
+        scaleXYZ: isUniform
+          ? [1, 1, 1]
+          : [
+              Number((sxRaw / Math.max(0.05, prevOv?.scaleMul ?? 1)).toFixed(3)),
+              Number((syRaw / Math.max(0.05, prevOv?.scaleMul ?? 1)).toFixed(3)),
+              Number((szRaw / Math.max(0.05, prevOv?.scaleMul ?? 1)).toFixed(3)),
+            ],
       };
 
       const prevSceneMap = overridesRef.current.objects[activeSceneIdForDrag] ?? {};
@@ -375,32 +509,6 @@ export const ShortStage: React.FC<ShortStageProps> = ({
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     window.addEventListener('keydown', onKeyDown);
 
-    let composer: EffectComposer | null = null;
-    let bloomPass: UnrealBloomPass | null = null;
-    if (!isSoftwareGl) {
-      composer = new EffectComposer(renderer);
-      composer.addPass(new RenderPass(scene, camera));
-      bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(128, Math.floor(width / 2)), Math.max(128, Math.floor(height / 2))),
-        0.46,
-        0.52,
-        0.92,
-      );
-      composer.addPass(bloomPass);
-      composer.addPass(new OutputPass());
-    }
-
-    if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
-    }
-
-    const dampedPos = new THREE.Vector3();
-    const dampedTarget = new THREE.Vector3();
-    let dampedFov = 44;
-    let dampedRoll = 0;
-    let initializedCam = false;
-    let lastSceneId = -1;
-    let lastPunchSnapKey = '';
     let lastTelemetryTime = -1;
     let prevFreeOrbit = false;
     let lastAttachedId: EditableObjectId | null = null;
@@ -419,14 +527,7 @@ export const ShortStage: React.FC<ShortStageProps> = ({
       if (w === lastW && h === lastH) return;
       lastW = w;
       lastH = h;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
-      updateOutlineViewportResolution(w, h);
-      if (composer) composer.setSize(w, h);
-      if (bloomPass) {
-        bloomPass.resolution.set(Math.max(128, Math.floor(w / 2)), Math.max(128, Math.floor(h / 2)));
-      }
+      simulation.setSize(w, h);
       markDirty(2);
     };
 
@@ -465,8 +566,30 @@ export const ShortStage: React.FC<ShortStageProps> = ({
       const dt = Math.min(0.05, Math.max(0.001, (now - prevNow) / 1000));
       prevNow = now;
 
+      if (contextLost || qaSweepingRef.current) {
+        frameId = requestAnimationFrame(renderTick);
+        return;
+      }
+
       const playing = isPlayingRef.current;
-      const needsRender = playing || isDraggingGizmo || dirtyFramesLeft > 0 || !capturedThumb;
+      const sceneChars = overridesRef.current.characters?.[activeSceneIdForDrag];
+      let hasActiveRagdoll = false;
+      if (directorModeRef.current && sceneChars) {
+        for (const k in sceneChars) {
+          const ov = sceneChars[k];
+          if (
+            ov &&
+            (ov.ragdollEnabled ||
+              ov.posePreset === 'dance_ragdoll' ||
+              ov.posePreset === 'ragdoll_flop')
+          ) {
+            hasActiveRagdoll = true;
+            break;
+          }
+        }
+      }
+      const needsRender =
+        playing || isDraggingGizmo || dirtyFramesLeft > 0 || !capturedThumb || hasActiveRagdoll;
 
       if (!needsRender) {
         if (isSoftwareGl) {
@@ -484,108 +607,42 @@ export const ShortStage: React.FC<ShortStageProps> = ({
 
       const proj = projectRef.current;
       const t = Math.max(0, Math.min(proj.durationSec, currentTimeRef.current));
-      const baseScene = getBeatAtTime(proj.scenes, t);
-      activeSceneIdForDrag = baseScene.id;
-
-      const activeWord = findWordAtTime(proj.wordTimings, t);
-      const uBeat = Math.max(
-        0,
-        Math.min(1, (t - baseScene.start) / Math.max(0.01, baseScene.end - baseScene.start)),
-      );
-      if (!isDraggingGizmo) {
-        world.updateAtTime(
-          t,
-          baseScene.id,
-          uBeat,
-          baseScene.lightPreset,
-          camera.position,
-          Boolean(activeWord),
-          overridesRef.current,
-          baseScene.visualStage,
-        );
-      }
-
-      const activeBoxes = world.getActiveBoxesForScene(baseScene.id, baseScene.visualStage);
-      const focusCtx = world.getFocusContext?.(baseScene.id, baseScene.visualStage);
-      const camEval = evaluateCameraForProject(
-        proj,
-        t,
-        overridesRef.current,
-        activeBoxes,
-        focusCtx,
-      );
-
-      const isCut = camEval.scene.id !== lastSceneId;
-      const punchSnapped = Boolean(
-        camEval.punchSnapKey && camEval.punchSnapKey !== lastPunchSnapKey,
-      );
-
       const usingOrbit = directorModeRef.current && freeOrbitRef.current;
       orbitControls.enabled = usingOrbit && !isDraggingGizmo;
 
+      const stepRes = simulation.step({
+        project: proj,
+        t,
+        dt,
+        overrides: overridesRef.current,
+        skipWorldUpdate: isDraggingGizmo,
+        skipCameraApply: usingOrbit,
+        snapImmediate: directorModeRef.current,
+      });
+      activeSceneIdForDrag = stepRes.baseScene.id;
+      lastCamTargetVec.copy(stepRes.camEval.target);
+
+      if (stepRes.catalogChanged) {
+        onEditableCatalogRef.current?.(simulation.getEditableCatalog(stepRes.baseScene.id));
+      }
+
       if (usingOrbit) {
-        if (!prevFreeOrbit) {
-          orbitControls.target.copy(camEval.target);
+        const focusPt = orbitFocusPointRef.current;
+        if (focusPt && focusPt !== lastAppliedOrbitFocus) {
+          orbitControls.target.set(focusPt[0], focusPt[1], focusPt[2]);
+          orbitControls.update();
+          lastAppliedOrbitFocus = focusPt;
+        } else if (!prevFreeOrbit) {
+          orbitControls.target.copy(stepRes.camEval.target);
           orbitControls.update();
         }
         if (orbitControls.update()) {
           dirtyFramesLeft = Math.max(dirtyFramesLeft, 1);
         }
-        lastSceneId = camEval.scene.id;
-        lastPunchSnapKey = camEval.punchSnapKey ?? '';
-      } else {
-        if (!initializedCam || isCut || camEval.hardSnap || punchSnapped || directorModeRef.current) {
-          dampedPos.copy(camEval.pos);
-          dampedTarget.copy(camEval.target);
-          dampedFov = camEval.fov;
-          dampedRoll = camEval.rollRad;
-          initializedCam = true;
-          lastSceneId = camEval.scene.id;
-          lastPunchSnapKey = camEval.punchSnapKey ?? '';
-        } else {
-          const k = 1 - Math.exp(-14 * dt);
-          dampedPos.lerp(camEval.pos, k);
-          dampedTarget.lerp(camEval.target, k);
-          dampedFov = THREE.MathUtils.lerp(dampedFov, camEval.fov, k);
-          dampedRoll = THREE.MathUtils.lerp(dampedRoll, camEval.rollRad, k);
-          if (
-            dampedPos.distanceToSquared(camEval.pos) > 1e-6 ||
-            dampedTarget.distanceToSquared(camEval.target) > 1e-6 ||
-            Math.abs(dampedFov - camEval.fov) > 0.02
-          ) {
-            dirtyFramesLeft = Math.max(dirtyFramesLeft, 1);
-          }
-        }
-
-        camera.position.copy(dampedPos);
-        if (Math.abs(camera.fov - dampedFov) > 0.01) {
-          camera.fov = dampedFov;
-          camera.updateProjectionMatrix();
-        }
-
-        _lookMat.lookAt(dampedPos, dampedTarget, _upVec);
-        _targetQuat.setFromRotationMatrix(_lookMat);
-        _rollQuat.setFromAxisAngle(_zAxis, dampedRoll);
-        _targetQuat.multiply(_rollQuat);
-        camera.quaternion.copy(_targetQuat);
+      } else if (stepRes.cameraSettling) {
+        dirtyFramesLeft = Math.max(dirtyFramesLeft, 1);
       }
       prevFreeOrbit = usingOrbit;
-
-      // Sync v1 billboard yaw & floating cards to final camera position without re-running full updateAtTime
-      world.syncBillboardsToCamera?.(camera.position);
-
-      if (reflectiveMirrors.length > 0) {
-        for (let i = 0; i < reflectiveMirrors.length; i++) {
-          const mu = reflectiveMirrors[i];
-          mu.uTime.value = t;
-          mu.uSkyTop.value.copy(world.backdropUniforms.uTopColor.value);
-          mu.uSkyHorizon.value.copy(world.backdropUniforms.uHorizonColor.value);
-          mu.uFloorColor.value.set(proj.palette.floor || '#5c6472');
-          mu.uAccentColor.value.copy(world.rimLight.color);
-          mu.uKeyLightDir.value.copy(world.keyLight.position).normalize();
-          mu.uKeyLightColor.value.copy(world.keyLight.color);
-        }
-      }
 
       const wantSel = directorModeRef.current ? selectedObjRef.current : null;
       const targetMesh = wantSel ? world.editableObjects[wantSel] : null;
@@ -611,16 +668,38 @@ export const ShortStage: React.FC<ShortStageProps> = ({
         selectionBoxHelper.visible = false;
       }
 
-      if (composer && bloomEnabledRef.current) {
-        if (bloomPass) {
-          const baseStrength = bloomStrengthRef.current;
-          const isFinale = camEval.scene.id === proj.scenes[proj.scenes.length - 1]?.id;
-          bloomPass.strength = isFinale ? Math.min(2.0, baseStrength * 1.3) : baseStrength;
-        }
-        composer.render();
-      } else {
-        renderer.render(scene, camera);
+      const activeInspectPayload = directorModeRef.current ? inspectedQaPayloadRef.current : null;
+      clippingOverlay.setInspectedPayload(activeInspectPayload);
+      const wantClipDebug = Boolean(directorModeRef.current && showClippingDebugRef.current);
+      const clipIssues = clippingOverlay.update(
+        wantClipDebug,
+        world.colliders,
+        world.floorY ?? 0,
+        world.floorZones,
+      );
+      const clipSig = wantClipDebug
+        ? `on:${clipIssues.map((it) => `${it.id}:${Math.round(it.depthCm)}`).join('|')}`
+        : 'off';
+      if (clipSig !== lastClipSig) {
+        lastClipSig = clipSig;
+        onClippingIssuesRef.current?.(clipIssues);
       }
+
+      const wantMotionDebug = Boolean(directorModeRef.current && showMotionOverlayRef.current);
+      const motionSnapshots =
+        wantMotionDebug && world.getMotionDebugSnapshots
+          ? world.getMotionDebugSnapshots()
+          : undefined;
+      motionOverlay.update(wantMotionDebug, motionSnapshots, world.floorY ?? 0);
+
+      const lastSceneId = proj.scenes[proj.scenes.length - 1]?.id ?? -1;
+      simulation.render(
+        bloomEnabledRef.current,
+        bloomStrengthRef.current,
+        stepRes.camEval.scene.id === lastSceneId,
+        overridesRef.current.lookdev,
+        animaticModeRef.current,
+      );
 
       // Capture poster thumbnail on frame 4 if missing (immediately after draw while backbuffer is valid)
       if (!capturedThumb && frameCounter >= 4 && onCaptureThumbnailRef.current) {
@@ -635,15 +714,15 @@ export const ShortStage: React.FC<ShortStageProps> = ({
         }
       }
 
-      const isCutTelemetry = isCut || punchSnapped;
+      const isCutTelemetry = stepRes.isCut || stepRes.punchSnapped;
       if (onTelemetryRef.current && (isCutTelemetry || Math.abs(now - lastTelemetryTime) > 250)) {
         lastTelemetryTime = now;
         onTelemetryRef.current({
-          sceneId: camEval.scene.id,
-          sceneTitle: camEval.scene.title,
-          mathFormula: camEval.scene.mathFormula,
-          eqReadout: camEval.eqReadout,
-          lightingLabel: camEval.scene.lightingLabel,
+          sceneId: stepRes.camEval.scene.id,
+          sceneTitle: stepRes.camEval.scene.title,
+          mathFormula: stepRes.camEval.scene.mathFormula,
+          eqReadout: stepRes.camEval.eqReadout,
+          lightingLabel: stepRes.camEval.scene.lightingLabel,
         });
       }
 
@@ -659,19 +738,24 @@ export const ShortStage: React.FC<ShortStageProps> = ({
     return () => {
       disposed = true;
       markDirtyRef.current = null;
+      simulationRef.current = null;
+      if (captureCameraRef) captureCameraRef.current = null;
+      if (runQaSweepRef) runQaSweepRef.current = null;
       cancelAnimationFrame(frameId);
       cancelAnimationFrame(resizeRafId);
       clearTimeout(frameId);
       ro.disconnect();
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('keydown', onKeyDown);
       transformControls.dispose();
       orbitControls.dispose();
       selectionBoxHelper.dispose();
-      world.dispose();
-      envTexture.dispose();
-      composer?.dispose();
+      clippingOverlay.dispose();
+      motionOverlay.dispose();
+      simulation.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -681,17 +765,18 @@ export const ShortStage: React.FC<ShortStageProps> = ({
 
   const subStyle: SubtitlePreferences =
     subtitlePrefs ?? project.appPreferences.subtitleStyle ?? DEFAULT_SUBTITLE_PREFERENCES;
-  const activeCue = showSubtitles
-    ? getActiveSubtitleCue(
-        project.scenes,
-        project.wordTimings,
-        currentTimeUi,
-        subStyle.displayMode,
-        subStyle.caseMode,
-        directorMode,
-      )
-    : null;
-  const activeScene = getBeatAtTime(project.scenes, currentTimeUi);
+  const activeCue =
+    showSubtitles && !project.noOnScreenText
+      ? getActiveSubtitleCue(
+          project.scenes,
+          project.wordTimings,
+          currentTimeUi,
+          subStyle.displayMode,
+          subStyle.caseMode,
+          directorMode,
+        )
+      : null;
+  const activeScene = findBeatBinary(project.scenes, currentTimeUi);
   const sinceSceneStart = currentTimeUi - activeScene.start;
   const flashOpacity =
     activeScene.flashOnEnter && sinceSceneStart >= 0 && sinceSceneStart < 0.2
@@ -710,9 +795,40 @@ export const ShortStage: React.FC<ShortStageProps> = ({
   const computedFontPx = Math.round(basePx * subStyle.fontScale * emphMul);
   const computedStrokePx = Number((subStyle.outlineWidth * subStyle.fontScale).toFixed(1));
 
+  const activeCamOv = getCameraOverride(directorOverrides, activeScene.id);
+  const activeCinemaMoveId = activeCamOv.cinematicMove?.moveId ?? 'auto';
+  const activeCinemaMoveLabel =
+    activeCinemaMoveId !== 'auto'
+      ? CINEMATIC_MOVE_MAP[activeCinemaMoveId]?.name ?? activeCinemaMoveId
+      : activeScene.cameraMove;
+  const beatDur = Math.max(0.05, activeScene.end - activeScene.start);
+  const beatPct = Math.max(0, Math.min(100, ((currentTimeUi - activeScene.start) / beatDur) * 100));
+
   return (
     <div className="relative h-full w-full overflow-hidden rounded-2xl bg-slate-950 shadow-2xl ring-1 ring-white/15">
       <div ref={mountRef} className="h-full w-full" />
+
+      {animaticMode && (
+        <div className="pointer-events-none absolute inset-x-3 top-10 rounded-lg border border-amber-400/50 bg-[#0b0f17]/90 px-3 py-2 text-zinc-100">
+          <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+            <span>ANIMATIC CLAY · BEAT #{activeScene.id}</span>
+            <span className="font-mono-tabular">
+              {Math.max(0, currentTimeUi - activeScene.start).toFixed(2)}s / {beatDur.toFixed(2)}s
+            </span>
+          </div>
+          <div className="mt-1 h-1 w-full overflow-hidden rounded bg-zinc-800">
+            <div className="h-full bg-amber-400" style={{ width: `${beatPct.toFixed(1)}%` }} />
+          </div>
+          <div className="mt-1.5 text-[11px] font-semibold text-white truncate">
+            {activeScene.title} · {activeCinemaMoveLabel}
+          </div>
+          {activeScene.phrase && (
+            <div className="mt-0.5 text-[10.5px] text-zinc-300 line-clamp-2">
+              {activeScene.phrase}
+            </div>
+          )}
+        </div>
+      )}
 
       {directorMode && showSafeGuides && (
         <div className="pointer-events-none absolute inset-0">

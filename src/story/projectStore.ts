@@ -4,6 +4,15 @@ import {
   buildPenicillinBuiltinProject,
   getCharacterPreset,
 } from './assetCatalog';
+import { buildCeritaGymEp2Project } from './ceritaGymEp2Data';
+import { buildCeritaGymEp3Project } from './ceritaGymEp3Data';
+import { buildCeritaKotaEp1Project } from './ceritaKotaEp1Data';
+import { buildSchoolNilaiNolProject } from './schoolNilaiNolData';
+import { buildMarathon421Project } from './marathon421Data';
+import { buildSuperpowerTime4380Project } from './superpowerTime4380Data';
+import { buildBankRobberyQueueProject } from './bankRobberyQueueData';
+import { buildBoxingTimeFreezeProject } from './boxingTimeFreezeData';
+import { buildDentistClinicProject } from './dentistClinicData';
 import {
   createEmptyOverrides,
   DEFAULT_APP_PREFERENCES,
@@ -11,16 +20,116 @@ import {
   loadDirectorOverrides,
   loadSettingsCheckpoint,
 } from './directorStore';
-import { ShortProject } from './studioTypes';
+import { AudioSourceSpec, ShortProject } from './studioTypes';
 
 const DB_NAME = 'shorts_studio_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'projects';
+const AUDIO_STORE_NAME = 'audioBlobs';
 const LEGACY_MIGRATED_KEY = 'shorts_studio_migrated_v1';
-const GYM_PRESET_SEEDED_KEY = 'shorts_studio_gym_preset_v1';
-const CERITA_GYM_EP1_SEEDED_KEY = 'shorts_studio_cerita_gym_ep1_v1';
-const FAST_CUTS_V2_MIGRATED_KEY = 'shorts_studio_fast_cuts_v2';
-const EP1_GYM_REMAKE_V3_KEY = 'shorts_studio_ep1_gym_remake_v5';
+
+interface BuiltinTemplateSpec {
+  id: string;
+  version: number;
+  legacyFlagKey?: string;
+  remakeFullOnUpgrade?: boolean;
+  build: () => ShortProject;
+}
+
+const BUILTIN_TEMPLATES: BuiltinTemplateSpec[] = [
+  {
+    id: 'penicillin-1928',
+    version: 2,
+    legacyFlagKey: 'shorts_studio_fast_cuts_v2',
+    build: buildPenicillinBuiltinProject,
+  },
+  {
+    id: 'gym-workout-preset',
+    version: 2,
+    legacyFlagKey: 'shorts_studio_gym_preset_v1',
+    build: buildGymPresetProject,
+  },
+  {
+    id: 'cerita-gym-ep-1',
+    version: 5,
+    legacyFlagKey: 'shorts_studio_ep1_gym_remake_v5',
+    remakeFullOnUpgrade: true,
+    build: buildCeritaGymEp1Project,
+  },
+  {
+    id: 'cerita-gym-ep-2',
+    version: 3,
+    legacyFlagKey: 'shorts_studio_ep2_gym_remake_v3',
+    remakeFullOnUpgrade: true,
+    build: buildCeritaGymEp2Project,
+  },
+  {
+    id: 'cerita-gym-ep-3',
+    version: 3,
+    remakeFullOnUpgrade: true,
+    build: buildCeritaGymEp3Project,
+  },
+  {
+    id: 'cerita-kota-ep-1',
+    version: 7,
+    remakeFullOnUpgrade: true,
+    build: buildCeritaKotaEp1Project,
+  },
+  {
+    id: 'school-nilai-nol',
+    version: 2,
+    remakeFullOnUpgrade: true,
+    build: buildSchoolNilaiNolProject,
+  },
+  {
+    id: 'marathon-421',
+    version: 1,
+    remakeFullOnUpgrade: true,
+    build: buildMarathon421Project,
+  },
+  {
+    id: 'superpower-time-4380',
+    version: 2,
+    remakeFullOnUpgrade: true,
+    build: buildSuperpowerTime4380Project,
+  },
+  {
+    id: 'bank-robbery-queue',
+    version: 1,
+    remakeFullOnUpgrade: true,
+    build: buildBankRobberyQueueProject,
+  },
+  {
+    id: 'boxing-time-freeze',
+    version: 1,
+    remakeFullOnUpgrade: true,
+    build: buildBoxingTimeFreezeProject,
+  },
+  {
+    id: 'dentist-clinic-scared',
+    version: 3,
+    remakeFullOnUpgrade: true,
+    build: buildDentistClinicProject,
+  },
+];
+
+type StoredAudioSource =
+  | { kind: 'url'; url: string }
+  | { kind: 'idb_ref'; blobId: string }
+  | { kind: 'blob'; blob: Blob };
+
+type StoredShortProject = Omit<ShortProject, 'audioSource'> & {
+  audioSource: StoredAudioSource;
+};
+
+interface StoredAudioBlobRecord {
+  id: string;
+  blob: Blob;
+}
+
+// Tracks Blob instances already persisted in `audioBlobs` so 350ms debounced autosaves
+// skip re-writing multi-megabyte WAV/MP3 data when only project metadata/overrides change.
+const persistedBlobs = new WeakSet<Blob>();
 
 function openStudioDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -30,199 +139,282 @@ function openStudioDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(AUDIO_STORE_NAME)) {
+        db.createObjectStore(AUDIO_STORE_NAME, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'));
   });
 }
 
-function idbGetAll(db: IDBDatabase): Promise<ShortProject[]> {
+function idbGetAllProjects(db: IDBDatabase): Promise<StoredShortProject[]> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readonly');
-    const store = tx.objectStore(STORE_NAME);
-    const req = store.getAll();
-    req.onsuccess = () => resolve((req.result as ShortProject[]) ?? []);
+    const req = tx.objectStore(STORE_NAME).getAll();
+    req.onsuccess = () => resolve((req.result as StoredShortProject[]) ?? []);
     req.onerror = () => reject(req.error ?? new Error('Failed to read projects'));
   });
 }
 
-function idbGet(db: IDBDatabase, id: string): Promise<ShortProject | undefined> {
+function idbGetProjectRaw(
+  db: IDBDatabase,
+  id: string,
+): Promise<StoredShortProject | undefined> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readonly');
-    const store = tx.objectStore(STORE_NAME);
-    const req = store.get(id);
-    req.onsuccess = () => resolve(req.result as ShortProject | undefined);
+    const req = tx.objectStore(STORE_NAME).get(id);
+    req.onsuccess = () => resolve(req.result as StoredShortProject | undefined);
     req.onerror = () => reject(req.error ?? new Error('Failed to read project'));
   });
 }
 
-function idbPut(db: IDBDatabase, project: ShortProject): Promise<void> {
+function idbGetAllAudioBlobs(db: IDBDatabase): Promise<Map<string, Blob>> {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.put(project);
-    tx.oncomplete = () => resolve();
+    const tx = db.transaction(AUDIO_STORE_NAME, 'readonly');
+    const req = tx.objectStore(AUDIO_STORE_NAME).getAll();
+    req.onsuccess = () => {
+      const map = new Map<string, Blob>();
+      const rows = (req.result as StoredAudioBlobRecord[]) ?? [];
+      for (const row of rows) {
+        if (row?.id && row.blob instanceof Blob) {
+          persistedBlobs.add(row.blob);
+          map.set(row.id, row.blob);
+        }
+      }
+      resolve(map);
+    };
+    req.onerror = () => reject(req.error ?? new Error('Failed to read audio blobs'));
+  });
+}
+
+function idbGetAudioBlob(db: IDBDatabase, id: string): Promise<Blob | undefined> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(AUDIO_STORE_NAME, 'readonly');
+    const req = tx.objectStore(AUDIO_STORE_NAME).get(id);
+    req.onsuccess = () => {
+      const row = req.result as StoredAudioBlobRecord | undefined;
+      if (row?.blob instanceof Blob) {
+        persistedBlobs.add(row.blob);
+        resolve(row.blob);
+      } else {
+        resolve(undefined);
+      }
+    };
+    req.onerror = () => reject(req.error ?? new Error('Failed to read audio blob'));
+  });
+}
+
+function idbPutProject(db: IDBDatabase, project: ShortProject): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const needsBlobWrite =
+      project.audioSource.kind === 'blob' && !persistedBlobs.has(project.audioSource.blob);
+    const stores = needsBlobWrite ? [STORE_NAME, AUDIO_STORE_NAME] : [STORE_NAME];
+    const tx = db.transaction(stores, 'readwrite');
+
+    const storedRecord: StoredShortProject = {
+      ...project,
+      audioSource:
+        project.audioSource.kind === 'blob'
+          ? { kind: 'idb_ref', blobId: project.id }
+          : project.audioSource,
+    };
+    tx.objectStore(STORE_NAME).put(storedRecord);
+
+    if (needsBlobWrite && project.audioSource.kind === 'blob') {
+      tx.objectStore(AUDIO_STORE_NAME).put({
+        id: project.id,
+        blob: project.audioSource.blob,
+      } satisfies StoredAudioBlobRecord);
+    }
+
+    tx.oncomplete = () => {
+      if (needsBlobWrite && project.audioSource.kind === 'blob') {
+        persistedBlobs.add(project.audioSource.blob);
+      }
+      resolve();
+    };
     tx.onerror = () => reject(tx.error ?? new Error('Failed to save project'));
   });
 }
 
-function idbDelete(db: IDBDatabase, id: string): Promise<void> {
+function idbDeleteProject(db: IDBDatabase, id: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.delete(id);
+    const tx = db.transaction([STORE_NAME, AUDIO_STORE_NAME], 'readwrite');
+    tx.objectStore(STORE_NAME).delete(id);
+    tx.objectStore(AUDIO_STORE_NAME).delete(id);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error('Failed to delete project'));
   });
 }
 
+function hydrateStoredProject(
+  raw: StoredShortProject,
+  blobMap: Map<string, Blob>,
+): { project: ShortProject; migratedInlineBlob: boolean } {
+  let audioSource: AudioSourceSpec;
+  let migratedInlineBlob = false;
+
+  if (raw.audioSource?.kind === 'idb_ref') {
+    const blob = blobMap.get(raw.audioSource.blobId);
+    audioSource = blob
+      ? { kind: 'blob', blob }
+      : { kind: 'url', url: '/assets/aistudio/1201_e831fe21.MP3' };
+  } else if (raw.audioSource?.kind === 'blob' && raw.audioSource.blob instanceof Blob) {
+    // Seamless v1 -> v2 upgrade: move inline blob out into `audioBlobs`
+    audioSource = { kind: 'blob', blob: raw.audioSource.blob };
+    migratedInlineBlob = true;
+  } else if (raw.audioSource?.kind === 'url') {
+    audioSource = { kind: 'url', url: raw.audioSource.url };
+  } else {
+    audioSource = { kind: 'url', url: '/assets/aistudio/1201_e831fe21.MP3' };
+  }
+
+  return {
+    project: {
+      ...(raw as Omit<StoredShortProject, 'audioSource'>),
+      audioSource,
+    },
+    migratedInlineBlob,
+  };
+}
+
 function sortProjects(items: ShortProject[]): ShortProject[] {
   return [...items].sort((a, b) => {
+    if (a.id === 'boxing-time-freeze') return -1;
+    if (b.id === 'boxing-time-freeze') return 1;
+    if (a.id === 'superpower-time-4380') return -1;
+    if (b.id === 'superpower-time-4380') return 1;
+    if (a.id === 'marathon-421') return -1;
+    if (b.id === 'marathon-421') return 1;
+    if (a.id === 'school-nilai-nol') return -1;
+    if (b.id === 'school-nilai-nol') return 1;
     if (a.id === 'penicillin-1928') return -1;
     if (b.id === 'penicillin-1928') return 1;
     return b.updatedAt.localeCompare(a.updatedAt);
   });
 }
 
+function hasLegacyMigrationFlag(flagKey?: string): boolean {
+  if (!flagKey) return false;
+  try {
+    return Boolean(window.localStorage.getItem(flagKey));
+  } catch {
+    return false;
+  }
+}
+
 export async function initAndListProjects(): Promise<ShortProject[]> {
   const db = await openStudioDb();
   try {
-    const all = await idbGetAll(db);
-    let hasPenicillin = all.some((p) => p.id === 'penicillin-1928');
+    const [rawRows, blobMap] = await Promise.all([
+      idbGetAllProjects(db),
+      idbGetAllAudioBlobs(db),
+    ]);
 
-    if (!hasPenicillin) {
-      const seeded = buildPenicillinBuiltinProject();
-      // Preserve any existing Director edits & preferences saved in localStorage
-      try {
-        if (!window.localStorage.getItem(LEGACY_MIGRATED_KEY)) {
-          const cp = loadSettingsCheckpoint();
-          if (cp) {
-            seeded.directorOverrides = cp.overrides;
-            seeded.appPreferences = cp.preferences;
-            seeded.updatedAt = cp.savedAt;
-          } else {
-            seeded.directorOverrides = loadDirectorOverrides();
-            seeded.appPreferences = loadAppPreferences();
+    const all: ShortProject[] = [];
+    const dirtyIds = new Set<string>();
+
+    for (const raw of rawRows) {
+      const { project, migratedInlineBlob } = hydrateStoredProject(raw, blobMap);
+      all.push(project);
+      if (migratedInlineBlob) {
+        dirtyIds.add(project.id);
+      }
+    }
+
+    // Seed any missing built-in templates declaratively
+    for (const tpl of BUILTIN_TEMPLATES) {
+      const existingIdx = all.findIndex((p) => p.id === tpl.id);
+      if (existingIdx < 0) {
+        const seeded = tpl.build();
+        seeded.templateVersion = tpl.version;
+        if (tpl.id === 'penicillin-1928') {
+          try {
+            if (!window.localStorage.getItem(LEGACY_MIGRATED_KEY)) {
+              const cp = loadSettingsCheckpoint();
+              if (cp) {
+                seeded.directorOverrides = cp.overrides;
+                seeded.appPreferences = cp.preferences;
+                seeded.updatedAt = cp.savedAt;
+              } else {
+                seeded.directorOverrides = loadDirectorOverrides();
+                seeded.appPreferences = loadAppPreferences();
+              }
+              window.localStorage.setItem(LEGACY_MIGRATED_KEY, '1');
+            }
+          } catch {
+            // Ignore localStorage unavailability
           }
-          window.localStorage.setItem(LEGACY_MIGRATED_KEY, '1');
         }
-      } catch {
-        // Ignore localStorage unavailability
+        await idbPutProject(db, seeded);
+        all.push(seeded);
+        continue;
       }
-      await idbPut(db, seeded);
-      all.push(seeded);
-      hasPenicillin = true;
-    }
 
-    try {
-      if (!window.localStorage.getItem(GYM_PRESET_SEEDED_KEY)) {
-        const hasGym = all.some((p) => p.id === 'gym-workout-preset');
-        if (!hasGym) {
-          const gymPreset = buildGymPresetProject();
-          await idbPut(db, gymPreset);
-          all.push(gymPreset);
-        }
-        window.localStorage.setItem(GYM_PRESET_SEEDED_KEY, '1');
+      const existing = all[existingIdx];
+      const currentVersion =
+        existing.templateVersion ??
+        (hasLegacyMigrationFlag(tpl.legacyFlagKey) ? tpl.version : 1);
+
+      if (currentVersion < tpl.version) {
+        const fresh = tpl.build();
+        const upgraded: ShortProject = tpl.remakeFullOnUpgrade
+          ? {
+              ...existing,
+              title: fresh.title,
+              topic: fresh.topic,
+              palette: fresh.palette,
+              signTitle: fresh.signTitle,
+              signSubtitle: fresh.signSubtitle,
+              propIds: fresh.propIds,
+              character: fresh.character,
+              rigVersion: fresh.rigVersion,
+              bgmTrackId: fresh.bgmTrackId,
+              bgmVolume: fresh.bgmVolume,
+              sfxVolume: fresh.sfxVolume,
+              durationSec: fresh.durationSec,
+              audioSource: fresh.audioSource,
+              scenes: fresh.scenes,
+              wordTimings: fresh.wordTimings,
+              directorOverrides:
+                tpl.id === 'school-nilai-nol'
+                  ? existing.directorOverrides
+                  : fresh.directorOverrides,
+              noOnScreenText: fresh.noOnScreenText,
+              appPreferences:
+                tpl.id === 'superpower-time-4380'
+                  ? fresh.appPreferences
+                  : existing.appPreferences,
+              thumbnailDataUrl: undefined,
+              updatedAt: fresh.updatedAt,
+              templateVersion: tpl.version,
+            }
+          : {
+              ...existing,
+              scenes: fresh.scenes,
+              wordTimings: fresh.wordTimings,
+              bgmTrackId: existing.bgmTrackId ?? fresh.bgmTrackId,
+              bgmVolume: existing.bgmVolume ?? fresh.bgmVolume,
+              sfxVolume: existing.sfxVolume ?? fresh.sfxVolume,
+              templateVersion: tpl.version,
+            };
+        all[existingIdx] = upgraded;
+        dirtyIds.add(upgraded.id);
+      } else if (existing.templateVersion === undefined) {
+        all[existingIdx] = { ...existing, templateVersion: currentVersion };
+        dirtyIds.add(existing.id);
       }
-    } catch {
-      // Ignore localStorage unavailability
     }
 
-    try {
-      if (!window.localStorage.getItem(CERITA_GYM_EP1_SEEDED_KEY)) {
-        const hasEp1 = all.some((p) => p.id === 'cerita-gym-ep-1');
-        if (!hasEp1) {
-          const ep1 = buildCeritaGymEp1Project();
-          await idbPut(db, ep1);
-          all.push(ep1);
-        }
-        window.localStorage.setItem(CERITA_GYM_EP1_SEEDED_KEY, '1');
-      }
-    } catch {
-      // Ignore localStorage unavailability
-    }
-
-    let needFastCutsMigration = true;
-    try {
-      needFastCutsMigration = !window.localStorage.getItem(FAST_CUTS_V2_MIGRATED_KEY);
-    } catch {
-      needFastCutsMigration = true;
-    }
-
-    let needEp1RemakeMigration = true;
-    try {
-      needEp1RemakeMigration = !window.localStorage.getItem(EP1_GYM_REMAKE_V3_KEY);
-    } catch {
-      needEp1RemakeMigration = true;
-    }
-
-    // Upgrade legacy gym_coach presets, missing audio presets, v2 fast-cut timelines, and Episode 1 Gym v3 remake
+    // Normalize legacy gym_coach outfit + missing BGM metadata
     const coachPreset = getCharacterPreset('gym_coach');
     for (let i = 0; i < all.length; i += 1) {
       let p = all[i];
-      let dirty = false;
       if (p.character?.id === 'gym_coach' && p.character.outfitStyle !== 'gym_tank') {
         p = { ...p, character: { ...coachPreset } };
-        dirty = true;
-      }
-      if (needEp1RemakeMigration && p.id === 'cerita-gym-ep-1') {
-        const freshEp1 = buildCeritaGymEp1Project();
-        p = {
-          ...p,
-          title: freshEp1.title,
-          topic: freshEp1.topic,
-          palette: freshEp1.palette,
-          signTitle: freshEp1.signTitle,
-          signSubtitle: freshEp1.signSubtitle,
-          propIds: freshEp1.propIds,
-          character: freshEp1.character,
-          rigVersion: freshEp1.rigVersion,
-          bgmTrackId: freshEp1.bgmTrackId,
-          bgmVolume: freshEp1.bgmVolume,
-          sfxVolume: freshEp1.sfxVolume,
-          scenes: freshEp1.scenes,
-          wordTimings: freshEp1.wordTimings,
-          directorOverrides: freshEp1.directorOverrides,
-          thumbnailDataUrl: undefined,
-          updatedAt: freshEp1.updatedAt,
-        };
-        dirty = true;
-      }
-      if (needFastCutsMigration) {
-        if (p.id === 'penicillin-1928' && p.scenes.length < 20) {
-          const freshPen = buildPenicillinBuiltinProject();
-          p = {
-            ...p,
-            scenes: freshPen.scenes,
-            wordTimings: freshPen.wordTimings,
-            bgmTrackId: p.bgmTrackId ?? freshPen.bgmTrackId,
-            bgmVolume: p.bgmVolume ?? freshPen.bgmVolume,
-            sfxVolume: p.sfxVolume ?? freshPen.sfxVolume,
-          };
-          dirty = true;
-        } else if (p.id === 'cerita-gym-ep-1' && p.scenes.length < 27) {
-          const freshEp1 = buildCeritaGymEp1Project();
-          p = {
-            ...p,
-            scenes: freshEp1.scenes,
-            wordTimings: freshEp1.wordTimings,
-            bgmTrackId: p.bgmTrackId ?? freshEp1.bgmTrackId,
-            bgmVolume: p.bgmVolume ?? freshEp1.bgmVolume,
-            sfxVolume: p.sfxVolume ?? freshEp1.sfxVolume,
-          };
-          dirty = true;
-        } else if (p.id === 'gym-workout-preset' && p.scenes.length < 10) {
-          const freshGym = buildGymPresetProject();
-          p = {
-            ...p,
-            scenes: freshGym.scenes,
-            wordTimings: freshGym.wordTimings,
-            bgmTrackId: p.bgmTrackId ?? freshGym.bgmTrackId,
-            bgmVolume: p.bgmVolume ?? freshGym.bgmVolume,
-            sfxVolume: p.sfxVolume ?? freshGym.sfxVolume,
-          };
-          dirty = true;
-        }
+        all[i] = p;
+        dirtyIds.add(p.id);
       }
       if (!p.bgmTrackId) {
         if (p.id === 'cerita-gym-ep-1') {
@@ -233,33 +425,20 @@ export async function initAndListProjects(): Promise<ShortProject[]> {
             bgmVolume: freshEp1.bgmVolume,
             sfxVolume: freshEp1.sfxVolume,
           };
-          dirty = true;
+          all[i] = p;
+          dirtyIds.add(p.id);
         } else if (p.id === 'gym-workout-preset') {
           p = { ...p, bgmTrackId: 'bgm_gym_hype', bgmVolume: 0.25, sfxVolume: 0.72 };
-          dirty = true;
+          all[i] = p;
+          dirtyIds.add(p.id);
         } else if (p.id === 'penicillin-1928') {
           p = { ...p, bgmTrackId: 'bgm_warm_story', bgmVolume: 0.16, sfxVolume: 0.55 };
-          dirty = true;
+          all[i] = p;
+          dirtyIds.add(p.id);
         }
       }
-      if (dirty) {
-        all[i] = p;
-        await idbPut(db, p);
-      }
-    }
-
-    if (needFastCutsMigration) {
-      try {
-        window.localStorage.setItem(FAST_CUTS_V2_MIGRATED_KEY, '1');
-      } catch {
-        // Ignore localStorage unavailability
-      }
-    }
-    if (needEp1RemakeMigration) {
-      try {
-        window.localStorage.setItem(EP1_GYM_REMAKE_V3_KEY, '1');
-      } catch {
-        // Ignore localStorage unavailability
+      if (dirtyIds.has(p.id)) {
+        await idbPutProject(db, p);
       }
     }
 
@@ -272,31 +451,15 @@ export async function initAndListProjects(): Promise<ShortProject[]> {
 export async function getProject(id: string): Promise<ShortProject | undefined> {
   const db = await openStudioDb();
   try {
-    let found = await idbGet(db, id);
-    if (found && found.character?.id === 'gym_coach' && found.character.outfitStyle !== 'gym_tank') {
-      found = { ...found, character: { ...getCharacterPreset('gym_coach') } };
+    const raw = await idbGetProjectRaw(db, id);
+    if (!raw) return undefined;
+    const blobMap = new Map<string, Blob>();
+    if (raw.audioSource?.kind === 'idb_ref') {
+      const blob = await idbGetAudioBlob(db, raw.audioSource.blobId);
+      if (blob) blobMap.set(raw.audioSource.blobId, blob);
     }
-    if (found && !found.bgmTrackId && found.id === 'cerita-gym-ep-1') {
-      const freshEp1 = buildCeritaGymEp1Project();
-      found = {
-        ...found,
-        bgmTrackId: freshEp1.bgmTrackId,
-        bgmVolume: freshEp1.bgmVolume,
-        sfxVolume: freshEp1.sfxVolume,
-        scenes: found.scenes.map((sc) => {
-          const ref = freshEp1.scenes.find((r) => r.id === sc.id);
-          return ref
-            ? {
-                ...sc,
-                sfxId: sc.sfxId ?? ref.sfxId,
-                impactSfxId: sc.impactSfxId ?? ref.impactSfxId,
-                impactAt: sc.impactAt ?? ref.impactAt,
-              }
-            : sc;
-        }),
-      };
-    }
-    return found;
+    const { project } = hydrateStoredProject(raw, blobMap);
+    return project;
   } finally {
     db.close();
   }
@@ -309,7 +472,7 @@ export async function saveProject(project: ShortProject): Promise<ShortProject> 
   };
   const db = await openStudioDb();
   try {
-    await idbPut(db, updated);
+    await idbPutProject(db, updated);
     return updated;
   } finally {
     db.close();
@@ -317,34 +480,38 @@ export async function saveProject(project: ShortProject): Promise<ShortProject> 
 }
 
 export async function duplicateProject(id: string): Promise<ShortProject | null> {
-  const db = await openStudioDb();
-  try {
-    const orig = await idbGet(db, id);
-    if (!orig) return null;
-    const now = new Date().toISOString();
-    const copy: ShortProject = {
-      ...orig,
-      id: `short-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      title: `${orig.title} (Copy)`,
-      isBuiltIn: false,
-      createdAt: now,
-      updatedAt: now,
-      directorOverrides: JSON.parse(JSON.stringify(orig.directorOverrides)),
-      appPreferences: { ...orig.appPreferences },
-      scenes: orig.scenes.map((s) => ({ ...s })),
-      wordTimings: orig.wordTimings.map((w) => ({ ...w })),
-    };
-    await idbPut(db, copy);
-    return copy;
-  } finally {
-    db.close();
-  }
+  const orig = await getProject(id);
+  if (!orig) return null;
+
+  const now = new Date().toISOString();
+  const clonedAudio: AudioSourceSpec =
+    orig.audioSource.kind === 'blob'
+      ? {
+          kind: 'blob',
+          blob: new Blob([orig.audioSource.blob], { type: orig.audioSource.blob.type }),
+        }
+      : { ...orig.audioSource };
+
+  const copy: ShortProject = {
+    ...orig,
+    id: `short-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: `${orig.title} (Copy)`,
+    isBuiltIn: false,
+    createdAt: now,
+    updatedAt: now,
+    audioSource: clonedAudio,
+    directorOverrides: JSON.parse(JSON.stringify(orig.directorOverrides)),
+    appPreferences: { ...orig.appPreferences },
+    scenes: orig.scenes.map((s) => ({ ...s })),
+    wordTimings: orig.wordTimings.map((w) => ({ ...w })),
+  };
+  return saveProject(copy);
 }
 
 export async function deleteProject(id: string): Promise<void> {
   const db = await openStudioDb();
   try {
-    await idbDelete(db, id);
+    await idbDeleteProject(db, id);
   } finally {
     db.close();
   }
@@ -352,6 +519,7 @@ export async function deleteProject(id: string): Promise<void> {
 
 export async function resetPenicillinProject(): Promise<ShortProject> {
   const fresh = buildPenicillinBuiltinProject();
+  fresh.templateVersion = 2;
   fresh.directorOverrides = createEmptyOverrides();
   fresh.appPreferences = { ...DEFAULT_APP_PREFERENCES };
   fresh.updatedAt = new Date().toISOString();
@@ -446,7 +614,7 @@ export function parseImportedProjectBundle(rawJson: string): ShortProject | null
     const base = buildPenicillinBuiltinProject();
     const incomingId = typeof rawProj.id === 'string' ? rawProj.id : '';
     const newId =
-      !incomingId || incomingId === 'penicillin-1928'
+      !incomingId || BUILTIN_TEMPLATES.some((t) => t.id === incomingId)
         ? `imported-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
         : incomingId;
 

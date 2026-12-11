@@ -1,6 +1,45 @@
 import { WordTiming } from '../story/penicillinData';
 import { StudioSceneBeat } from '../story/studioTypes';
 
+export interface SpeechWindow {
+  index: number;
+  speechStart: number;
+  speechEnd: number;
+}
+
+export function extractRmsPeaks(audioBuffer: AudioBuffer, binCount = 120): number[] {
+  const count = Math.max(16, Math.min(480, Math.floor(binCount)));
+  const channel = audioBuffer.getChannelData(0);
+  if (channel.length === 0) {
+    return new Array(count).fill(0.15);
+  }
+  const blockSize = Math.max(1, Math.floor(channel.length / count));
+  const raw = new Float32Array(count);
+  let maxVal = 0.0001;
+
+  for (let b = 0; b < count; b++) {
+    const start = b * blockSize;
+    const end = b === count - 1 ? channel.length : Math.min(channel.length, start + blockSize);
+    let peak = 0;
+    let sumSq = 0;
+    for (let s = start; s < end; s++) {
+      const v = Math.abs(channel[s]);
+      if (v > peak) peak = v;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, end - start));
+    const blended = rms * 0.65 + peak * 0.35;
+    raw[b] = blended;
+    if (blended > maxVal) maxVal = blended;
+  }
+
+  const out: number[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    out[i] = Number(Math.max(0.06, Math.min(1, raw[i] / maxVal)).toFixed(3));
+  }
+  return out;
+}
+
 export function base64WavToBlob(base64: string, mimeType = 'audio/wav'): Blob {
   const bin = atob(base64);
   const bytes = new Uint8Array(bin.length);
@@ -176,6 +215,146 @@ export function alignScenesAndWordsToAudio(
         emphasis: emphasisLower.has(cleanWord),
       });
       cursor += dur;
+    });
+  }
+
+  return {
+    durationSec: Number(durationSec.toFixed(3)),
+    scenes,
+    wordTimings,
+  };
+}
+
+/**
+ * Aligns scene boundaries and WordTiming tokens using true spoken [speechStart, speechEnd]
+ * timestamps returned by Gemini audio understanding, snapping scene cuts to low-energy
+ * pause dips between clauses while keeping captions strictly anchored inside spoken bounds.
+ */
+export function alignScenesWithSpeechWindows(
+  audioBuffer: AudioBuffer,
+  rawScenes: Omit<StudioSceneBeat, 'start' | 'end'>[],
+  windows: SpeechWindow[],
+): {
+  durationSec: number;
+  scenes: StudioSceneBeat[];
+  wordTimings: WordTiming[];
+} {
+  if (rawScenes.length === 0 || windows.length === 0) {
+    return alignScenesAndWordsToAudio(audioBuffer, rawScenes);
+  }
+
+  const durationSec = Math.max(1, audioBuffer.duration);
+  const channel = audioBuffer.getChannelData(0);
+  const sr = audioBuffer.sampleRate;
+  const hopSec = 0.02;
+  const hopSamples = Math.max(64, Math.floor(sr * hopSec));
+  const frameCount = Math.floor(channel.length / hopSamples);
+  const rms = new Float32Array(frameCount);
+  let maxRms = 0.0001;
+
+  for (let i = 0; i < frameCount; i++) {
+    const start = i * hopSamples;
+    const end = Math.min(channel.length, start + hopSamples);
+    let sumSq = 0;
+    for (let s = start; s < end; s++) {
+      const v = channel[s];
+      sumSq += v * v;
+    }
+    const val = Math.sqrt(sumSq / Math.max(1, end - start));
+    rms[i] = val;
+    if (val > maxRms) maxRms = val;
+  }
+
+  const winByIdx = new Map<number, SpeechWindow>();
+  windows.forEach((w, i) => {
+    const key = Number.isFinite(w.index) ? w.index : i + 1;
+    winByIdx.set(key, w);
+  });
+
+  // Normalize monotonic speech intervals for every scene
+  const normalized: { speechStart: number; speechEnd: number }[] = [];
+  let cursor = 0;
+  for (let i = 0; i < rawScenes.length; i++) {
+    const candidate = winByIdx.get(i + 1) ?? windows[i];
+    const fallbackEnd = ((i + 1) / rawScenes.length) * durationSec;
+    const rawStart =
+      candidate && Number.isFinite(candidate.speechStart) ? candidate.speechStart : cursor;
+    const rawEnd =
+      candidate && Number.isFinite(candidate.speechEnd) ? candidate.speechEnd : fallbackEnd;
+
+    const remainingScenes = rawScenes.length - i - 1;
+    const maxAllowedEnd = Math.max(cursor + 0.3, durationSec - remainingScenes * 0.35);
+    const sStart = Math.max(cursor, Math.min(rawStart, maxAllowedEnd - 0.25));
+    const sEnd = Math.max(sStart + 0.25, Math.min(rawEnd, maxAllowedEnd));
+    normalized.push({ speechStart: sStart, speechEnd: sEnd });
+    cursor = sEnd;
+  }
+
+  // Compute scene cut boundaries in quietest dip between speechEnd[i] and speechStart[i+1]
+  const boundaries: number[] = [0];
+  for (let i = 0; i < rawScenes.length - 1; i++) {
+    const prevEnd = normalized[i].speechEnd;
+    const nextStart = normalized[i + 1].speechStart;
+    const mid = (prevEnd + nextStart) * 0.5;
+    if (nextStart - prevEnd <= 0.04 || frameCount === 0) {
+      boundaries.push(Number(mid.toFixed(3)));
+      continue;
+    }
+
+    const fStart = Math.max(0, Math.floor(prevEnd / hopSec));
+    const fEnd = Math.min(frameCount - 1, Math.ceil(nextStart / hopSec));
+    let bestFrame = Math.min(frameCount - 1, Math.max(0, Math.round(mid / hopSec)));
+    let bestScore = Infinity;
+    for (let f = fStart; f <= fEnd; f++) {
+      const energy = rms[f] / maxRms;
+      const centerBias = Math.abs(f * hopSec - mid) * 0.05;
+      const score = energy + centerBias;
+      if (score < bestScore) {
+        bestScore = score;
+        bestFrame = f;
+      }
+    }
+    const minCut = boundaries[boundaries.length - 1] + 0.35;
+    boundaries.push(Number(Math.max(minCut, bestFrame * hopSec).toFixed(3)));
+  }
+  boundaries.push(Number(durationSec.toFixed(3)));
+
+  const scenes: StudioSceneBeat[] = rawScenes.map((sc, idx) => ({
+    ...sc,
+    id: idx + 1,
+    start: boundaries[idx],
+    end: boundaries[idx + 1],
+  }));
+
+  const wordTimings: WordTiming[] = [];
+  for (let sIdx = 0; sIdx < scenes.length; sIdx++) {
+    const sc = scenes[sIdx];
+    const words = sc.phrase.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+
+    const win = normalized[sIdx];
+    const wStart = Math.max(sc.start, Math.min(sc.end - 0.15, win.speechStart));
+    const wEnd = Math.min(sc.end, Math.max(wStart + 0.2, win.speechEnd));
+    const span = Math.max(0.2, wEnd - wStart);
+
+    const weights = words.map(estimateWordWeight);
+    const wSum = weights.reduce((a, b) => a + b, 0);
+    const emphasisLower = new Set(
+      (sc.emphasisWords ?? []).map((ew) => ew.toLowerCase().replace(/[^a-z0-9]/gi, '')),
+    );
+
+    let wCursor = wStart;
+    words.forEach((word, idx) => {
+      const dur = (weights[idx] / wSum) * span;
+      const cleanWord = word.toLowerCase().replace(/[^a-z0-9]/gi, '');
+      wordTimings.push({
+        word,
+        start: Number(wCursor.toFixed(3)),
+        end: Number((wCursor + dur).toFixed(3)),
+        sceneId: sc.id,
+        emphasis: emphasisLower.has(cleanWord),
+      });
+      wCursor += dur;
     });
   }
 

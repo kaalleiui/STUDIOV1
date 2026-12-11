@@ -5,6 +5,14 @@ import {
   createPetriDishShaderMaterial,
 } from './shaders';
 import type { PropAssetId } from '../story/studioTypes';
+import { Any2DCanvas, create2dCanvas, createCanvasTexture, get2dContext } from './canvasFactory';
+import {
+  buildArcaneGrimoireRig,
+  buildElementalCrystalOrbAsset,
+  buildElementalOrbAsset,
+  buildMagicRuneCircleAsset,
+  buildMagicWandRig,
+} from './magicWeaponsAndAssets';
 
 export interface BuiltProp {
   group: THREE.Group;
@@ -12,17 +20,15 @@ export interface BuiltProp {
   disposables: { dispose: () => void }[];
 }
 
-export function makeSignTexture(
+export function drawSignTextureToCanvas(
+  c: Any2DCanvas,
   title: string,
   subtitle: string,
   bg: string,
   fg: string,
   accent: string,
-): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
+): void {
+  const ctx = get2dContext(c);
 
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 512, 256);
@@ -43,17 +49,25 @@ export function makeSignTexture(
   ctx.font = 'bold 26px sans-serif';
   ctx.fillStyle = accent;
   ctx.fillText(subtitle.slice(0, 24), 256, 188);
+}
 
-  const tex = new THREE.CanvasTexture(c);
+export function makeSignTexture(
+  title: string,
+  subtitle: string,
+  bg: string,
+  fg: string,
+  accent: string,
+): THREE.CanvasTexture {
+  const c = create2dCanvas(512, 256);
+  drawSignTextureToCanvas(c, title, subtitle, bg, fg, accent);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
 export function makeWoodPlankTexture(base = '#a86b3e', alt = '#9c6036'): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
-  const ctx = c.getContext('2d')!;
+  const c = create2dCanvas(512, 512);
+  const ctx = get2dContext(c);
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, 512, 512);
   for (let i = 0; i < 8; i++) {
@@ -65,7 +79,7 @@ export function makeWoodPlankTexture(base = '#a86b3e', alt = '#9c6036'): THREE.C
     const jx = ((i * 173) % 360) + 60;
     ctx.fillRect(jx, y, 3, 64);
   }
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -74,10 +88,8 @@ export function makeWoodPlankTexture(base = '#a86b3e', alt = '#9c6036'): THREE.C
 }
 
 export function makeTileTexture(c1: string, c2: string, seam: string): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
+  const c = create2dCanvas(256, 256);
+  const ctx = get2dContext(c);
   ctx.fillStyle = seam;
   ctx.fillRect(0, 0, 256, 256);
   const step = 64;
@@ -87,7 +99,7 @@ export function makeTileTexture(c1: string, c2: string, seam: string): THREE.Can
       ctx.fillRect(x * step + 2, y * step + 2, step - 4, step - 4);
     }
   }
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -96,26 +108,22 @@ export function makeTileTexture(c1: string, c2: string, seam: string): THREE.Can
 }
 
 export function makeContactShadowTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
-  const ctx = c.getContext('2d')!;
+  const c = create2dCanvas(128, 128);
+  const ctx = get2dContext(c);
   const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 60);
   grad.addColorStop(0, 'rgba(18, 14, 28, 0.56)');
   grad.addColorStop(0.55, 'rgba(18, 14, 28, 0.24)');
   grad.addColorStop(1, 'rgba(18, 14, 28, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
 export function makeLightShaftTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
+  const c = create2dCanvas(128, 256);
+  const ctx = get2dContext(c);
   const vGrad = ctx.createLinearGradient(0, 0, 0, 256);
   vGrad.addColorStop(0, 'rgba(255, 244, 210, 0.42)');
   vGrad.addColorStop(0.55, 'rgba(255, 240, 200, 0.16)');
@@ -132,7 +140,7 @@ export function makeLightShaftTexture(): THREE.CanvasTexture {
   ctx.fillStyle = hGrad;
   ctx.fillRect(0, 0, 128, 256);
 
-  const tex = new THREE.CanvasTexture(c);
+  const tex = createCanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -389,27 +397,37 @@ export function buildPropMesh(propId: PropAssetId, toonGrad: THREE.DataTexture):
     };
   } else if (propId === 'streetlamp') {
     const iron = toon('#1f2937');
-    const lanternGlow = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 1.25, 0.55) });
+    const trim = toon('#334155');
+    const lanternGlow = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.65, 1.32, 0.62) });
     disposables.push(lanternGlow);
 
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.18, 0.18, 12), iron);
-    base.position.y = 0.09;
-    base.castShadow = true;
-    addInkOutline(base, 1.06);
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.28, 12), iron);
+    plinth.position.y = 0.14;
+    plinth.castShadow = true;
+    addInkOutline(plinth, 1.05);
 
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.06, 1.55, 12), iron);
-    pole.position.y = 0.94;
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 0.22, 12), trim);
+    collar.position.y = 0.39;
+    collar.castShadow = true;
+    addInkOutline(collar, 1.05);
+
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.085, 2.55, 12), iron);
+    pole.position.y = 1.72;
     pole.castShadow = true;
-    addInkOutline(pole, 1.05);
+    addInkOutline(pole, 1.04);
 
-    const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.09, 0.26, 8), lanternGlow);
-    glass.position.y = 1.82;
+    const crossbar = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.055, 0.055), trim);
+    crossbar.position.set(0, 2.86, 0);
+    addInkOutline(crossbar, 1.05);
 
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.14, 8), iron);
-    cap.position.y = 2.02;
-    addInkOutline(cap, 1.06);
+    const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.13, 0.34, 8), lanternGlow);
+    glass.position.y = 3.12;
 
-    group.add(base, pole, glass, cap);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.2, 8), iron);
+    cap.position.y = 3.38;
+    addInkOutline(cap, 1.05);
+
+    group.add(plinth, collar, pole, crossbar, glass, cap);
   } else if (propId === 'holo_cube') {
     const padMat = toon('#1e293b');
     const coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 1.35, 1.65) });
@@ -1395,6 +1413,434 @@ export function buildPropMesh(propId: PropAssetId, toonGrad: THREE.DataTexture):
       const blinkOn = Math.sin(t * 4.5) > 0;
       tally.scale.setScalar(blinkOn ? 1 : 0.25);
       camHead.rotation.y = Math.sin(t * 0.7) * 0.28;
+    };
+  } else if (propId === 'long_gym_mat') {
+    const matBodyMat = toon('#0d9488');
+    const matTrimMat = toon('#115e59');
+    const stripeMat = toon('#5eead4');
+    const padMarkerMat = toon('#f97316');
+
+    // Extra-long 2.88m cushioned floor rolling mat spanning horizontally left-to-right along X axis
+    const baseFoam = new THREE.Mesh(new THREE.BoxGeometry(2.88, 0.036, 1.38), matBodyMat);
+    baseFoam.position.set(0, 0.018, 0);
+    baseFoam.receiveShadow = true;
+    baseFoam.castShadow = true;
+    addInkOutline(baseFoam, 1.015);
+    group.add(baseFoam);
+
+    // Front & back border rails + quilted fold seams across horizontal width
+    for (const sz of [-0.66, 0.66]) {
+      const sideRail = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.042, 0.055), matTrimMat);
+      sideRail.position.set(0, 0.021, sz);
+      sideRail.receiveShadow = true;
+      group.add(sideRail);
+    }
+    for (const sx of [-0.96, -0.32, 0.32, 0.96]) {
+      const seam = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.039, 1.34), matTrimMat);
+      seam.position.set(sx, 0.02, 0);
+      group.add(seam);
+    }
+
+    // Center teal guide stripe + orange left/right end bolsters
+    const guideLine = new THREE.Mesh(new THREE.BoxGeometry(2.58, 0.039, 0.08), stripeMat);
+    guideLine.position.set(0, 0.02, 0);
+    group.add(guideLine);
+
+    for (const sx of [-1.24, 1.24]) {
+      const endMarker = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.041, 1.12), padMarkerMat);
+      endMarker.position.set(sx, 0.021, 0);
+      group.add(endMarker);
+
+      const bolster = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 1.38, 12), matTrimMat);
+      bolster.rotation.x = Math.PI / 2;
+      bolster.position.set(sx < 0 ? -1.44 : 1.44, 0.034, 0);
+      bolster.castShadow = true;
+      addInkOutline(bolster, 1.04);
+      group.add(bolster);
+    }
+  } else if (propId === 'rolled_gym_mat') {
+    const outerMat = toon('#0d9488');
+    const innerMat = toon('#5eead4');
+    const coreMat = toon('#134e4a');
+    const strapMat = toon('#1e293b');
+    const buckleMat = toon('#f97316');
+
+    const matHolder = new THREE.Group();
+    const outerCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.74, 20), outerMat);
+    outerCyl.position.set(0, 0.37, 0);
+    outerCyl.castShadow = true;
+    outerCyl.receiveShadow = true;
+    addInkOutline(outerCyl, 1.04);
+
+    const innerRing = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.072, 0.746, 18), innerMat);
+    innerRing.position.set(0, 0.37, 0);
+
+    const centerHole = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.752, 14), coreMat);
+    centerHole.position.set(0, 0.37, 0);
+
+    for (const sy of [0.21, 0.53]) {
+      const strap = new THREE.Mesh(new THREE.CylinderGeometry(0.121, 0.121, 0.042, 20), strapMat);
+      strap.position.set(0, sy, 0);
+      addInkOutline(strap, 1.05);
+
+      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.052, 0.025), buckleMat);
+      buckle.position.set(0, sy, 0.122);
+      matHolder.add(strap, buckle);
+    }
+
+    const carryLoop = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.012, 8, 18, Math.PI), strapMat);
+    carryLoop.rotation.y = Math.PI / 2;
+    carryLoop.rotation.z = -Math.PI / 2;
+    carryLoop.position.set(0.12, 0.37, 0);
+    addInkOutline(carryLoop, 1.06);
+
+    matHolder.add(outerCyl, innerRing, centerHole, carryLoop);
+    group.add(matHolder);
+  } else if (propId === 'city_fountain') {
+    const stoneMat = toon('#cbd5e1');
+    const trimMat = toon('#94a3b8');
+    const waterMat = toon('#38bdf8', { transparent: true, opacity: 0.84 });
+    const foamMat = new THREE.MeshBasicMaterial({ color: '#e0f2fe' });
+    disposables.push(foamMat);
+
+    // Grand circular stone park fountain centerpiece (2.8m wide, 1.4m tall)
+    const stepPlinth = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.48, 1.56, 0.12, 24),
+      trimMat,
+    );
+    stepPlinth.position.y = 0.06;
+    stepPlinth.receiveShadow = true;
+    addInkOutline(stepPlinth, 1.015);
+
+    const basinWall = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.28, 1.36, 0.36, 24),
+      stoneMat,
+    );
+    basinWall.position.y = 0.28;
+    basinWall.castShadow = true;
+    basinWall.receiveShadow = true;
+    addInkOutline(basinWall, 1.02);
+
+    const waterPool = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.18, 1.18, 0.3, 24),
+      waterMat,
+    );
+    waterPool.position.y = 0.3;
+
+    // Center stone pedestal & tiered bowls
+    const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 0.72, 16), trimMat);
+    ped.position.y = 0.62;
+    ped.castShadow = true;
+    addInkOutline(ped, 1.04);
+
+    const upperBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.34, 0.18, 20), stoneMat);
+    upperBowl.position.y = 1.0;
+    upperBowl.castShadow = true;
+    addInkOutline(upperBowl, 1.03);
+
+    const spout = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.13, 0.32, 12), trimMat);
+    spout.position.y = 1.22;
+    addInkOutline(spout, 1.04);
+
+    const jets: THREE.Mesh[] = [];
+    for (let j = 0; j < 8; j++) {
+      const jet = new THREE.Mesh(new THREE.SphereGeometry(0.052, 8, 8), foamMat);
+      jets.push(jet);
+      group.add(jet);
+    }
+
+    group.add(stepPlinth, basinWall, waterPool, ped, upperBowl, spout);
+    update = (t) => {
+      jets.forEach((jet, idx) => {
+        const ang = (idx / jets.length) * Math.PI * 2 + t * 0.55;
+        const cycle = (t * 1.35 + idx / jets.length) % 1;
+        const r = cycle * 0.85;
+        const y = 1.38 + Math.sin(cycle * Math.PI) * 0.45 - cycle * 0.92;
+        jet.position.set(Math.cos(ang) * r, Math.max(0.45, y), Math.sin(ang) * r);
+        jet.scale.setScalar(0.8 + Math.sin(cycle * Math.PI) * 0.45);
+      });
+    };
+  } else if (propId === 'prank_camera_rig') {
+    const postMat = toon('#1e293b');
+    const bodyMat = toon('#334155');
+    const hedgeMat = toon('#15803d');
+    const potMat = toon('#78350f');
+    const lensMat = new THREE.MeshBasicMaterial({ color: '#38bdf8' });
+    const recMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 0.2, 0.2) });
+    disposables.push(lensMat, recMat);
+
+    // Disguised planter box hiding a telescoping spy camera lens
+    const pot = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.34, 0.42), potMat);
+    pot.position.y = 0.17;
+    pot.castShadow = true;
+    addInkOutline(pot, 1.03);
+
+    for (const [bx, by, bz, r] of [
+      [-0.14, 0.44, 0.02, 0.16],
+      [0.14, 0.44, -0.02, 0.15],
+      [0.0, 0.48, 0.04, 0.17],
+    ]) {
+      const bush = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), hedgeMat);
+      bush.position.set(bx, by, bz);
+      bush.castShadow = true;
+      addInkOutline(bush, 1.04);
+      group.add(bush);
+    }
+
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.58, 12), postMat);
+    mast.position.set(0, 0.56, 0);
+    addInkOutline(mast, 1.05);
+
+    const camHead = new THREE.Group();
+    camHead.position.set(0, 0.88, 0.02);
+    const camBox = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.26), bodyMat);
+    camBox.castShadow = true;
+    addInkOutline(camBox, 1.04);
+    const camBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.064, 0.14, 16), postMat);
+    camBarrel.rotation.x = Math.PI / 2;
+    camBarrel.position.z = 0.16;
+    addInkOutline(camBarrel, 1.05);
+    const camGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.02, 14), lensMat);
+    camGlass.rotation.x = Math.PI / 2;
+    camGlass.position.z = 0.23;
+    const recDot = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 10), recMat);
+    recDot.position.set(0.06, 0.045, 0.13);
+    camHead.add(camBox, camBarrel, camGlass, recDot);
+
+    group.add(pot, mast, camHead);
+    update = (t) => {
+      camHead.rotation.y = Math.sin(t * 1.1) * 0.42;
+      recDot.scale.setScalar(Math.sin(t * 6.0) > -0.1 ? 1.0 : 0.35);
+    };
+  } else if (propId === 'prank_tv_screen') {
+    const steelMat = toon('#1e293b');
+    const bezelMat = toon('#0f172a');
+    const signTex = makeSignTexture('PRANK TV LIVE', 'BIMA CAM #01 · ON AIR', '#090d16', '#f8fafc', '#ef4444');
+    disposables.push(signTex);
+    const screenMat = new THREE.MeshBasicMaterial({ map: signTex });
+    const recBeaconMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 0.25, 0.25) });
+    disposables.push(screenMat, recBeaconMat);
+
+    // Tall outdoor steel broadcast truss posts
+    for (const sx of [-1.05, 1.05]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.35, 0.11), steelMat);
+      leg.position.set(sx, 1.175, 0);
+      leg.castShadow = true;
+      addInkOutline(leg, 1.03);
+      group.add(leg);
+    }
+
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(2.42, 1.32, 0.16), bezelMat);
+    frame.position.set(0, 2.15, 0);
+    frame.castShadow = true;
+    addInkOutline(frame, 1.02);
+
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(2.22, 1.12), screenMat);
+    screen.position.set(0, 2.15, 0.088);
+
+    const onAirDotL = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), recBeaconMat);
+    onAirDotL.position.set(-1.05, 2.86, 0.02);
+    const onAirDotR = onAirDotL.clone();
+    onAirDotR.position.x = 1.05;
+
+    group.add(frame, screen, onAirDotL, onAirDotR);
+    update = (t) => {
+      const s = Math.sin(t * 6.5) > 0 ? 1.15 : 0.45;
+      onAirDotL.scale.setScalar(s);
+      onAirDotR.scale.setScalar(s);
+    };
+  } else if (propId === 'city_bench_planter') {
+    const woodMat = toon('#d97706');
+    const ironMat = toon('#1e293b');
+    const potMat = toon('#64748b');
+    const leafMat = toon('#22c55e');
+
+    for (const sx of [-0.46, 0.46]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.42), ironMat);
+      leg.position.set(sx, 0.21, 0);
+      leg.castShadow = true;
+      addInkOutline(leg, 1.04);
+      group.add(leg);
+    }
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.06, 0.44), woodMat);
+    seat.position.set(0, 0.44, 0.02);
+    seat.castShadow = true;
+    addInkOutline(seat, 1.03);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.34, 0.06), woodMat);
+    back.position.set(0, 0.72, -0.18);
+    back.rotation.x = -0.12;
+    back.castShadow = true;
+    addInkOutline(back, 1.03);
+
+    const planter = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.36, 0.42), potMat);
+    planter.position.set(0.86, 0.18, 0);
+    planter.castShadow = true;
+    addInkOutline(planter, 1.03);
+    const foliage = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), leafMat);
+    foliage.position.set(0.86, 0.46, 0);
+    foliage.castShadow = true;
+    addInkOutline(foliage, 1.04);
+
+    group.add(seat, back, planter, foliage);
+  } else if (propId === 'shock_control_box') {
+    const concreteMat = toon('#64748b');
+    const metalMat = toon('#475569');
+    const rustMat = toon('#78350f');
+    const sootMat = toon('#111827');
+    const copperMat = toon('#b45309');
+    const hazardMat = toon('#facc15');
+    const smokeMat = toon('#94a3b8', { transparent: true, opacity: 0.72 });
+    const emberMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 0.35, 0.05) });
+    disposables.push(smokeMat, emberMat);
+
+    // Concrete street utility plinth
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.16, 0.66), concreteMat);
+    plinth.position.y = 0.08;
+    plinth.receiveShadow = true;
+    plinth.castShadow = true;
+    addInkOutline(plinth, 1.02);
+
+    // Steel transformer / shock-control cabinet body
+    const cabinet = new THREE.Mesh(new THREE.BoxGeometry(0.98, 1.32, 0.52), metalMat);
+    cabinet.position.set(0, 0.82, 0);
+    cabinet.castShadow = true;
+    cabinet.receiveShadow = true;
+    addInkOutline(cabinet, 1.02);
+
+    const roofCap = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.1, 0.58), rustMat);
+    roofCap.position.set(0, 1.5, 0);
+    roofCap.rotation.z = -0.04;
+    addInkOutline(roofCap, 1.025);
+
+    // Charred blast cavity inside cabinet
+    const cavity = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.96, 0.12), sootMat);
+    cavity.position.set(0, 0.82, 0.22);
+
+    // Scorch smudges & soot streaks up the front & top vents
+    for (const [sx, sy, sz, rx, ry] of [
+      [-0.22, 1.24, 0.27, 0.28, 0.22],
+      [0.18, 1.34, 0.27, 0.34, 0.26],
+      [0.05, 0.92, 0.275, 0.24, 0.3],
+      [-0.12, 1.56, 0.14, 0.32, 0.08],
+    ]) {
+      const soot = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 8), sootMat);
+      soot.scale.set(rx, ry, 0.08);
+      soot.position.set(sx, sy, sz);
+      group.add(soot);
+    }
+
+    // Fried coils, dead cracked dial & flickering ember inside open cavity
+    for (const cy of [0.58, 0.86, 1.08]) {
+      const coil = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.18, 10), copperMat);
+      coil.position.set(-0.18, cy, 0.24);
+      coil.rotation.z = 0.18;
+      group.add(coil);
+    }
+    const deadDial = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.04, 14), sootMat);
+    deadDial.rotation.x = Math.PI / 2;
+    deadDial.position.set(0.2, 1.06, 0.26);
+    const ember = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), emberMat);
+    ember.position.set(0.14, 0.72, 0.27);
+
+    // Blown-open crooked left door hanging off hinge with crooked hazard plate
+    const doorGroup = new THREE.Group();
+    doorGroup.position.set(-0.46, 0.82, 0.26);
+    doorGroup.rotation.set(0.08, -1.05, -0.14);
+    const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.46, 1.06, 0.045), rustMat);
+    doorPanel.position.set(0.22, 0, 0);
+    doorPanel.castShadow = true;
+    addInkOutline(doorPanel, 1.03);
+    const hazardPlate = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.2, 0.02), hazardMat);
+    hazardPlate.position.set(0.22, 0.18, 0.025);
+    hazardPlate.rotation.z = 0.24;
+    addInkOutline(hazardPlate, 1.04);
+    const boltStripe = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.13, 0.025), sootMat);
+    boltStripe.position.set(0.22, 0.18, 0.03);
+    boltStripe.rotation.z = -0.35;
+    doorGroup.add(doorPanel, hazardPlate, boltStripe);
+
+    // Snapped dangling cables curling out
+    for (const [cx, cz, rz] of [
+      [-0.1, 0.28, 0.42],
+      [0.24, 0.28, -0.55],
+      [0.36, 0.24, -0.28],
+    ]) {
+      const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.46, 8), sootMat);
+      cable.position.set(cx, 0.44, cz);
+      cable.rotation.set(0.35, 0, rz);
+      group.add(cable);
+    }
+
+    // Animated rising cartoon smoke puffs
+    const puffs: THREE.Mesh[] = [];
+    for (let i = 0; i < 7; i++) {
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), smokeMat);
+      puffs.push(puff);
+      group.add(puff);
+    }
+
+    group.add(plinth, cabinet, roofCap, cavity, deadDial, ember, doorGroup);
+    update = (t) => {
+      ember.scale.setScalar(Math.sin(t * 14) > 0.35 ? 1.1 : 0.2);
+      puffs.forEach((puff, idx) => {
+        const cycle = (t * 0.55 + idx / puffs.length) % 1;
+        puff.position.set(
+          Math.sin(t * 1.4 + idx * 1.9) * 0.18 + cycle * 0.16,
+          1.12 + cycle * 1.45,
+          0.22 + Math.cos(t * 1.1 + idx) * 0.1,
+        );
+        const s = 0.55 + Math.sin(cycle * Math.PI) * 1.15;
+        puff.scale.setScalar(s);
+      });
+    };
+  } else if (propId === 'arcane_grimoire') {
+    const grim = buildArcaneGrimoireRig(toonGrad, 'fire', 1.65);
+    grim.group.position.y = 0.24;
+    group.add(grim.group);
+    disposables.push(...grim.disposables);
+    update = (t) => {
+      grim.update(t, 0.88 + Math.sin(t * 0.9) * 0.1, 0.45);
+    };
+  } else if (propId === 'magic_wand') {
+    const wand = buildMagicWandRig(toonGrad, 'lightning', 1.55);
+    wand.group.position.set(0, 0.26, 0);
+    wand.group.rotation.z = -0.35;
+    group.add(wand.group);
+    disposables.push(...wand.disposables);
+    update = (t) => {
+      wand.update(t, 0.4 + Math.sin(t * 2.2) * 0.25);
+    };
+  } else if (propId === 'magic_rune_circle') {
+    const rune = buildMagicRuneCircleAsset('lightning', 0.62);
+    group.add(rune.group);
+    disposables.push(...rune.disposables);
+    update = rune.update;
+  } else if (propId === 'elemental_crystal_orb') {
+    const orb = buildElementalCrystalOrbAsset(toonGrad);
+    group.add(orb.group);
+    disposables.push(...orb.disposables);
+    update = orb.update;
+  } else if (
+    propId === 'magic_fire_orb' ||
+    propId === 'magic_water_orb' ||
+    propId === 'magic_wind_vortex' ||
+    propId === 'magic_earth_spire' ||
+    propId === 'magic_lightning_arc'
+  ) {
+    const elMap = {
+      magic_fire_orb: 'fire',
+      magic_water_orb: 'water',
+      magic_wind_vortex: 'wind',
+      magic_earth_spire: 'earth',
+      magic_lightning_arc: 'lightning',
+    } as const;
+    const built = buildElementalOrbAsset(elMap[propId], toonGrad, 1.55);
+    built.group.position.y = 0.42;
+    group.add(built.group);
+    disposables.push(...built.disposables);
+    update = (t) => {
+      built.group.position.y = 0.42 + Math.sin(t * 2.2) * 0.04;
+      built.update(t);
     };
   }
 
